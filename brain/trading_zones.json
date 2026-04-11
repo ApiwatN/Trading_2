@@ -1,0 +1,303 @@
+{
+  "news_environment": {
+    "fundamental_bias": "RISK_OFF",
+    "trade_allowance": "SELECTIVE",
+    "risk_notes": "Extreme volatility expected due to Critical USD CPI and Middle East escalation. safe-haven flows dominate Gold and JPY."
+  },
+  "zones": {
+    "XAUUSD.sml": {
+      "short_term": {
+        "base_tf": "M15",
+        "trigger_tf": "M5",
+        "resistance": [
+          4765.5,
+          4775.0
+        ],
+        "support": [
+          4728.0,
+          4719.0
+        ],
+        "pa_trigger": [
+          "PINBAR_REJECTION",
+          "BULLISH_ENGULFING",
+          "MORNING_STAR",
+          "TWEEZER_BOTTOM"
+        ],
+        "allow_fake_out": true,
+        "allow_front_run": true
+      },
+      "medium_term": {
+        "base_tf": "H1",
+        "trigger_tf": "M5",
+        "resistance": [
+          4800.0,
+          4815.0
+        ],
+        "support": [
+          4700.0,
+          4685.0
+        ],
+        "pa_trigger": [
+          "BULLISH_ENGULFING",
+          "PINBAR_REJECTION",
+          "MARUBOZU"
+        ],
+        "allow_fake_out": true,
+        "allow_front_run": false
+      },
+      "long_term": {
+        "base_tf": "D1",
+        "trigger_tf": "M15",
+        "resistance": [
+          4857.0,
+          4880.0
+        ],
+        "support": [
+          4650.0,
+          4600.0
+        ],
+        "pa_trigger": [
+          "MORNING_STAR",
+          "BULLISH_ENGULFING",
+          "PINBAR_REJECTION"
+        ],
+        "allow_fake_out": false,
+        "allow_front_run": false
+      }
+    },
+    "EURUSD.sml": {
+      "short_term": {
+        "base_tf": "M15",
+        "trigger_tf": "M5",
+        "resistance": [
+          1.173,
+          1.1745
+        ],
+        "support": [
+          1.168,
+          1.1665
+        ],
+        "pa_trigger": [
+          "BEARISH_ENGULFING",
+          "PINBAR_REJECTION",
+          "EVENING_STAR",
+          "TWEEZER_TOP"
+        ],
+        "allow_fake_out": true,
+        "allow_front_run": false
+      },
+      "medium_term": {
+        "base_tf": "H1",
+        "trigger_tf": "M5",
+        "resistance": [
+          1.178,
+          1.18
+        ],
+        "support": [
+          1.163,
+          1.161
+        ],
+        "pa_trigger": [
+          "BEARISH_ENGULFING",
+          "MARUBOZU",
+          "BEARISH_HARAMI"
+        ],
+        "allow_fake_out": true,
+        "allow_front_run": true
+      },
+      "long_term": {
+        "base_tf": "D1",
+        "trigger_tf": "H1",
+        "resistance": [
+          1.1867,
+          1.191
+        ],
+        "support": [
+          1.155,
+          1.151
+        ],
+        "pa_trigger": [
+          "EVENING_STAR",
+          "BEARISH_ENGULFING",
+          "PINBAR_REJECTION"
+        ],
+        "allow_fake_out": false,
+        "allow_front_run": false
+      }
+    },
+    "USDJPY.sml": {
+      "short_term": {
+        "base_tf": "M15",
+        "trigger_tf": "M5",
+        "resistance": [
+          159.4,
+          159.6
+        ],
+        "support": [
+          158.8,
+          158.6
+        ],
+        "pa_trigger": [
+          "BEARISH_ENGULFING",
+          "PINBAR_REJECTION",
+          "TWEEZER_TOP"
+        ],
+        "allow_fake_out": true,
+        "allow_front_run": false
+      },
+      "medium_term": {
+        "base_tf": "H1",
+        "trigger_tf": "M5",
+        "resistance": [
+          159.8,
+          160.0
+        ],
+        "support": [
+          158.0,
+          157.8
+        ],
+        "pa_trigger": [
+          "EVENING_STAR",
+          "BEARISH_ENGULFING",
+          "MARUBOZU"
+        ],
+        "allow_fake_out": true,
+        "allow_front_run": true
+      },
+      "long_term": {
+        "base_tf": "D1",
+        "trigger_tf": "H1",
+        "resistance": [
+          160.4,
+          161.0
+        ],
+        "support": [
+          155.0,
+          154.0
+        ],
+        "pa_trigger": [
+          "BEARISH_ENGULFING",
+          "PINBAR_REJECTION"
+        ],
+        "allow_fake_out": false,
+        "allow_front_run": false
+      }
+    },
+    "USDCHF": {
+      "short_term": {
+        "base_tf": "M15",
+        "trigger_tf": "M5",
+        "resistance": [
+          0.789,
+          0.7905
+        ],
+        "support": [
+          0.785,
+          0.784
+        ],
+        "pa_trigger": [
+          "BEARISH_ENGULFING",
+          "PINBAR_REJECTION",
+          "BEARISH_HARAMI"
+        ],
+        "allow_fake_out": true,
+        "allow_front_run": true
+      },
+      "medium_term": {
+        "base_tf": "H1",
+        "trigger_tf": "M5",
+        "resistance": [
+          0.7925,
+          0.794
+        ],
+        "support": [
+          0.7821,
+          0.78
+        ],
+        "pa_trigger": [
+          "EVENING_STAR",
+          "BEARISH_ENGULFING",
+          "MARUBOZU"
+        ],
+        "allow_fake_out": true,
+        "allow_front_run": false
+      },
+      "long_term": {
+        "base_tf": "D1",
+        "trigger_tf": "H1",
+        "resistance": [
+          0.8,
+          0.805
+        ],
+        "support": [
+          0.77,
+          0.765
+        ],
+        "pa_trigger": [
+          "BEARISH_ENGULFING",
+          "PINBAR_REJECTION"
+        ],
+        "allow_fake_out": false,
+        "allow_front_run": false
+      }
+    },
+    "US30": {
+      "short_term": {
+        "base_tf": "M15",
+        "trigger_tf": "M5",
+        "resistance": [
+          48150,
+          48250
+        ],
+        "support": [
+          47850,
+          47750
+        ],
+        "pa_trigger": [
+          "BEARISH_ENGULFING",
+          "PINBAR_REJECTION",
+          "TWEEZER_TOP"
+        ],
+        "allow_fake_out": true,
+        "allow_front_run": false
+      },
+      "medium_term": {
+        "base_tf": "H1",
+        "trigger_tf": "M5",
+        "resistance": [
+          48350,
+          48500
+        ],
+        "support": [
+          47500,
+          47350
+        ],
+        "pa_trigger": [
+          "EVENING_STAR",
+          "BEARISH_ENGULFING",
+          "MARUBOZU"
+        ],
+        "allow_fake_out": true,
+        "allow_front_run": true
+      },
+      "long_term": {
+        "base_tf": "D1",
+        "trigger_tf": "H1",
+        "resistance": [
+          49000,
+          49500
+        ],
+        "support": [
+          46500,
+          46000
+        ],
+        "pa_trigger": [
+          "BEARISH_ENGULFING",
+          "PINBAR_REJECTION"
+        ],
+        "allow_fake_out": false,
+        "allow_front_run": false
+      }
+    }
+  }
+}

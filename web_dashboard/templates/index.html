@@ -1,0 +1,77 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>AI Sniper Engine Dashboard</title>
+    <!-- Google Fonts -->
+    <link href="https://fonts.googleapis.com/css2?family=Inter:wght@300;400;600;800&family=Outfit:wght@400;700&display=swap" rel="stylesheet">
+    <link rel="stylesheet" href="/static/style.css">
+    <!-- TradingView Lightweight Charts (Pinned exactly to 4.1.1 on cdnjs to avoid auto-upgrade to v5) -->
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/lightweight-charts/4.1.1/lightweight-charts.standalone.production.js"></script>
+</head>
+<body>
+    <div class="dashboard-wrapper">
+        <!-- Header -->
+        <header class="glass-panel main-header">
+            <div class="logo">
+                <span class="pulse-dot"></span>
+                <h1>AI Sniper <span>Engine</span></h1>
+            </div>
+            <div class="news-indicator" id="news-indicator">
+                SYSTEM STANDBY
+            </div>
+        </header>
+
+        <!-- Main Content -->
+        <div class="main-content">
+            <!-- Left Panel: Context & Stats -->
+            <aside class="glass-panel context-panel">
+                <h2>Market Context</h2>
+                <div id="market-context-list" class="context-list">
+                    <!-- JS will populate this -->
+                    <div class="placeholder">Awaiting Context Data...</div>
+                </div>
+
+                <h2 style="margin-top: 2rem;">Active Trades</h2>
+                <div id="active-trades-list" class="trades-list">
+                    <!-- JS will populate this -->
+                    <div class="placeholder">No active trades</div>
+                </div>
+            </aside>
+
+            <!-- Center Panel: The Chart / Logs -->
+            <article class="glass-panel chart-panel">
+                <div class="chart-header">
+                    <h2 id="current-chart-title">Select a Symbol</h2>
+                    <div style="display: flex; gap: 15px; align-items: center;">
+                        <select id="tf-selector" style="cursor: pointer; font-weight: bold; background: rgba(255,255,255,0.05); color: #fff; border: 1px solid rgba(255,255,255,0.1); border-radius: 6px; padding: 5px 10px; font-family: 'Inter', sans-serif;">
+                            <option value="5" style="background: #0d1117;">M5</option>
+                            <option value="15" selected style="background: #0d1117;">M15</option>
+                            <option value="60" style="background: #0d1117;">H1</option>
+                        </select>
+                        <div class="zone-toggles" style="font-size: 0.85rem; display: flex; gap: 10px; background: rgba(255,255,255,0.05); padding: 5px 10px; border-radius: 6px; border: 1px solid rgba(255,255,255,0.1);">
+                            <label style="cursor:pointer;"><input type="checkbox" id="toggle-short" checked style="accent-color: #3b82f6;"> ระยะสั้น</label>
+                            <label style="cursor:pointer;"><input type="checkbox" id="toggle-medium" checked style="accent-color: #f59e0b;"> ระยะกลาง</label>
+                            <label style="cursor:pointer;"><input type="checkbox" id="toggle-long" checked style="accent-color: #8b5cf6;"> ระยะยาว</label>
+                        </div>
+                        <div class="tabs" id="symbol-tabs">
+                            <!-- JS creates tabs here -->
+                        </div>
+                    </div>
+                </div>
+                <div class="chart-area" id="chart-area" style="flex: 1; min-height: 400px; position: relative;">
+                    <!-- TV Chart injects here -->
+                </div>
+                <div class="activity-feed-container" style="height: 150px; margin-top: 15px; border-top: 1px solid rgba(255,255,255,0.1); padding-top: 10px;">
+                    <h2>Live Activity Log</h2>
+                    <ul class="activity-feed" id="activity-feed" style="height: 100%;">
+                        <li>[SYSTEM] Waiting for stream_executor to send data...</li>
+                    </ul>
+                </div>
+            </article>
+        </div>
+    </div>
+    <script src="/static/script.js?v=6"></script>
+</body>
+</html>

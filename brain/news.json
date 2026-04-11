@@ -1,0 +1,272 @@
+{
+  "meta": {
+    "generated_at": "2026-04-11T07:00:00Z",
+    "data_version": "2.0",
+    "reliability_index": 0.95,
+    "active_session": "Asian/Pre-European"
+  },
+  "market_regime_analysis": {
+    "current_regime": "Risk-Off",
+    "volatility_outlook": "Extreme",
+    "primary_driver": "US Inflation / Middle East Escalation / Strait of Hormuz Blockade",
+    "intermarket_correlations": {
+      "dxy_vs_gold": -0.85,
+      "dxy_vs_us10y": 0.92,
+      "sp500_vs_jpy": 0.75
+    }
+  },
+  "macro_indicators_realtime": {
+    "bond_market": {
+      "us_10y_yield": {
+        "value": "4.29%",
+        "change_24h": "0.00%",
+        "trend": "Neutral"
+      },
+      "yield_curve_status": "Inverted"
+    },
+    "commodities": {
+      "wti_crude": {
+        "price": 96.57,
+        "change": "-1.33%",
+        "impact_on_cad": "Bearish"
+      },
+      "copper": {
+        "price": 4.12,
+        "change": "-0.5%",
+        "impact_on_aud": "Bearish"
+      }
+    }
+  },
+  "central_bank_pulse": {
+    "fed": {
+      "next_meeting": "2026-05-02",
+      "rate_hike_prob": "5%",
+      "rate_pause_prob": "95%",
+      "sentiment": "Hawkish-Hold",
+      "speakers_today": [
+        {
+          "name": "Mary Daly",
+          "position": "SF Fed President",
+          "time_thai": "N/A",
+          "significance": "High",
+          "expected_stance": "Cautious"
+        }
+      ]
+    },
+    "market_expectations": {
+      "whisper_number_cpi": "3.3%",
+      "priced_in_move": "65 pips"
+    }
+  },
+  "economic_calendar_advanced": [
+    {
+      "event": "Consumer Price Index (YoY) (Mar)",
+      "currency": "USD",
+      "priority": "Critical",
+      "forecast": "3.3%",
+      "previous": "2.4%",
+      "actual": null,
+      "surprise": null,
+      "historical_context": {
+        "3_month_avg": "Rising",
+        "trend": "Rising",
+        "last_reaction": "USD Volatility"
+      },
+      "scenarios": {
+        "bullish_case": "> 3.3%",
+        "bearish_case": "< 3.1%",
+        "goldilocks_case": "3.3%"
+      }
+    },
+    {
+      "event": "Core CPI (YoY) (Mar)",
+      "currency": "USD",
+      "priority": "Critical",
+      "forecast": "2.7%",
+      "previous": "2.5%",
+      "actual": null,
+      "surprise": null,
+      "historical_context": {
+        "3_month_avg": "Stable",
+        "trend": "Slightly Rising",
+        "last_reaction": "USD Weakness"
+      },
+      "scenarios": {
+        "bullish_case": "> 2.7%",
+        "bearish_case": "< 2.6%",
+        "goldilocks_case": "2.6%"
+      }
+    },
+    {
+      "event": "Net Change in Employment (Mar)",
+      "currency": "CAD",
+      "priority": "High",
+      "forecast": "15.0K",
+      "previous": "-83.9K",
+      "actual": null,
+      "surprise": null,
+      "historical_context": {
+        "3_month_avg": "Volatile",
+        "trend": "Recovering",
+        "last_reaction": "CAD Neutral"
+      },
+      "scenarios": {
+        "bullish_case": "> 20K",
+        "bearish_case": "< 5K",
+        "goldilocks_case": "15K"
+      }
+    }
+  ],
+  "geopolitical_monitor": {
+    "risk_level": 9,
+    "active_conflicts": [
+      {
+        "zone": "Middle East / Strait of Hormuz",
+        "status": "Escalating / De-facto Blockade",
+        "safe_haven_flow": "Strong",
+        "affected_assets": [
+          "XAUUSD.sml",
+          "USDJPY.sml",
+          "WTI"
+        ]
+      }
+    ],
+    "breaking_news_urgency": "Critical"
+  },
+  "sentiment_liquidity": {
+    "retail_sentiment": {
+      "EURUSD.sml": {
+        "long_pct": 65,
+        "short_pct": 35,
+        "signal": "Contrarian Sell"
+      },
+      "XAUUSD.sml": {
+        "long_pct": 42,
+        "short_pct": 58,
+        "signal": "Contrarian Buy"
+      }
+    },
+    "liquidity_gaps": {
+      "description": "Thin liquidity due to Strait of Hormuz blockade and weekend negotiations.",
+      "slippage_risk": "High"
+    }
+  },
+  "technical_confluence_overlay": {
+    "XAUUSD.sml": {
+      "daily_bias": "Bullish",
+      "key_levels": {
+        "resistance": [
+          4800,
+          4857
+        ],
+        "support": [
+          4750,
+          4700
+        ],
+        "pivot": 4763
+      },
+      "atr_14": "55.5"
+    }
+  },
+  "symbols": {
+    "EURUSD.sml": {
+      "sentiment": "bearish",
+      "sentiment_score": -0.4,
+      "trade_bias": "sell",
+      "confidence": "medium",
+      "news_summary": "Snapped 4-day rally as Iran peace doubts grow; technicals show exhaustion near 1.1720.",
+      "expected_range": {
+        "support": "1.1630",
+        "resistance": "1.1730"
+      }
+    },
+    "GBPUSD.sml": {
+      "sentiment": "neutral",
+      "sentiment_score": 0.1,
+      "trade_bias": "wait",
+      "confidence": "medium",
+      "news_summary": "Climbing ahead of Pakistan talks; key resistance ceiling at 1.3480-1.3488 remains intact.",
+      "expected_range": {
+        "support": "1.3414",
+        "resistance": "1.3488"
+      }
+    },
+    "USDJPY.sml": {
+      "sentiment": "bearish",
+      "sentiment_score": -0.3,
+      "trade_bias": "sell",
+      "confidence": "low",
+      "news_summary": "Hovering near 160.00 amid intervention fears and stagflation risks from the oil shock.",
+      "expected_range": {
+        "support": "158.65",
+        "resistance": "159.60"
+      }
+    },
+    "USDCAD": {
+      "sentiment": "neutral",
+      "sentiment_score": 0.0,
+      "trade_bias": "wait",
+      "confidence": "low",
+      "news_summary": "Geopolitics overshadow soft jobs data (14.1k vs 15k); focus on Strait of Hormuz access.",
+      "expected_range": {
+        "support": "1.3800",
+        "resistance": "1.3870"
+      }
+    },
+    "USDCHF": {
+      "sentiment": "bearish",
+      "sentiment_score": -0.6,
+      "trade_bias": "sell",
+      "confidence": "high",
+      "news_summary": "Stretching away from 100-day MA to new lows; sellers firmly in control below 0.7886.",
+      "expected_range": {
+        "support": "0.7821",
+        "resistance": "0.7873"
+      }
+    },
+    "AUDUSD.sml": {
+      "sentiment": "bullish",
+      "sentiment_score": 0.2,
+      "trade_bias": "buy",
+      "confidence": "medium",
+      "news_summary": "Muted by hot US CPI but remains set for weekly gains >2.5% on risk sentiment recovery.",
+      "expected_range": {
+        "support": "0.7040",
+        "resistance": "0.7135"
+      }
+    },
+    "NZDUSD": {
+      "sentiment": "bullish",
+      "sentiment_score": 0.4,
+      "trade_bias": "buy",
+      "confidence": "medium",
+      "news_summary": "Rallying on hawkish RBNZ rhetoric despite risks of markets overpricing future hikes.",
+      "expected_range": {
+        "support": "0.5750",
+        "resistance": "0.5900"
+      }
+    },
+    "XAUUSD.sml": {
+      "sentiment": "bullish",
+      "sentiment_score": 0.5,
+      "trade_bias": "buy",
+      "confidence": "high",
+      "news_summary": "Steady near $4,760 as US-Iran talks weigh on USD; safe-haven demand remains elevated.",
+      "expected_range": {
+        "support": "4700",
+        "resistance": "4800"
+      }
+    },
+    "US30": {
+      "sentiment": "bearish",
+      "sentiment_score": -0.6,
+      "trade_bias": "sell",
+      "confidence": "medium",
+      "news_summary": "Slumped 300 points as ceasefire doubts resurfaced; consumer sentiment at record low 47.6.",
+      "expected_range": {
+        "support": "47500",
+        "resistance": "48200"
+      }
+    }
+  }
+}
