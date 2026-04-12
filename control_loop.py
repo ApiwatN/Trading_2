@@ -82,10 +82,13 @@ Generate highly precise trading zones for downstream Python Execution Streams to
 
 ## STRICT EXECUTION RULES:
 1. "news_environment": This governs risk absolute. If High-Impact News is hitting soon, enforce strict PA constraints, lower risk, or output a "Do not trade" freeze status.
-2. Construct three exact zones: `short_term` (M15 base), `medium_term` (H1 base), and `long_term` (D1-H4 base).
-3. "pa_trigger": Explicitly map the Entry rules to standard Price Action patterns (e.g. 1-bar Pinbar rejection, 2-bar Engulfing, 3-bar Morning Star) on trigger timeframes (M1-M5). 
+2. Construct four exact zones: `sniper` (M15 base), `short_term` (M30 base), `medium_term` (H1 base), and `long_term` (D1-H4 base).
+3. "pa_trigger": Explicitly map the Entry rules to standard Price Action patterns on trigger timeframes (M1-M5). DO NOT invent your own names. Allowed ENUMS ONLY:
+   - For BUY  (support): MORNING_STAR, BULLISH_ENGULFING, TWEEZER_BOTTOM, BULLISH_HARAMI, PINBAR_REJECTION, MARUBOZU
+   - For SELL (resistance): EVENING_STAR, BEARISH_ENGULFING, TWEEZER_TOP, BEARISH_HARAMI, PINBAR_REJECTION, MARUBOZU
 4. Implement Fake-out and Front-run entry instructions if momentum violates the zone structure but quickly recovers.
 5. SL Placement: Calculate dynamic hard stop loss boundaries incorporating typical ATR buffering off the Swing Low/High.
+6. **MANDATORY**: DO NOT invent your own support/resistance. You MUST stick strictly to the actual prices provided in "PRE-COMPUTED SMC ZONES". Select the highest quality one and use it as your zone.
 
 """
     # ── 1. หอบเอา News Bias ──
