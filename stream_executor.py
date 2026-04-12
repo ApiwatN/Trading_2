@@ -339,7 +339,11 @@ def get_market_context(symbol, tf_code):
     """
     try:
         import pandas as pd
-        tf_map = {mt5.TIMEFRAME_M5: "M5", mt5.TIMEFRAME_M15: "M15", mt5.TIMEFRAME_H1: "H1", mt5.TIMEFRAME_H4: "H4"}
+        tf_map = {
+            mt5.TIMEFRAME_M5: "M5", mt5.TIMEFRAME_M15: "M15", 
+            mt5.TIMEFRAME_M30: "M30", mt5.TIMEFRAME_H1: "H1", 
+            mt5.TIMEFRAME_H4: "H4", mt5.TIMEFRAME_D1: "D1"
+        }
         tf_str = tf_map.get(tf_code, "M15")
         ind_file = os.path.join(BASE_DIR, "indicator", f"{symbol}_{tf_str}_indicator.csv")
         if not os.path.exists(ind_file): return 'RANGING', False
@@ -354,18 +358,18 @@ def get_market_context(symbol, tf_code):
         adx_cols = [c for c in df.columns if 'ADX' in c.upper()]
         adx = float(last[adx_cols[0]]) if adx_cols else None
         
-        if ema20 is None or ema50 is None: return 'RANGING', False
+        if ema20 is None or ema50 is None: return 'RANGING', False, None, None
         
-        is_strong = (adx is not None and adx > 25)
+        is_strong = (adx is not None and adx > 30)  # ADX > 30 = Strong Trend
         
         if float(ema20) > float(ema50):
-            return 'UPTREND', is_strong
+            return 'UPTREND', is_strong, float(ema20), float(ema50)
         elif float(ema20) < float(ema50):
-            return 'DOWNTREND', is_strong
+            return 'DOWNTREND', is_strong, float(ema20), float(ema50)
         else:
-            return 'RANGING', False
+            return 'RANGING', False, float(ema20), float(ema50)
     except:
-        return 'RANGING', False
+        return 'RANGING', False, None, None
 
 def calculate_dynamic_lot(symbol, sl_price, entry_price, risk_percent=1.0):
     acc = mt5.account_info()
@@ -687,6 +691,99 @@ def get_zones():
             return json.load(f)
     except: return None
 
+_pullback_last_candle_time = {}
+
+def check_ema_pullback_all_symbols():
+    """
+    Parallel Strategy 2: EMA Pullback
+    ยิงออเดอร์อิสระโดยไม่ต้องรอเขตโซน SMC (เพื่อรักษารอบจำนวนไม้ 2-3 ไม้ต่อวัน)
+    """
+    pullback_config = {
+        "sniper":      {"trend_tf": mt5.TIMEFRAME_M30, "entry_tf": mt5.TIMEFRAME_M5},
+        "short_term":  {"trend_tf": mt5.TIMEFRAME_H1,  "entry_tf": mt5.TIMEFRAME_M15},
+        "medium_term": {"trend_tf": mt5.TIMEFRAME_H4,  "entry_tf": mt5.TIMEFRAME_H1},
+        "long_term":   {"trend_tf": mt5.TIMEFRAME_D1,  "entry_tf": mt5.TIMEFRAME_H4},
+    }
+    
+    symbols = ["EURUSD.sml", "GBPUSD.sml", "USDJPY.sml", "USDCAD", "USDCHF", "AUDUSD.sml", "NZDUSD", "XAUUSD.sml", "US30"]
+    
+    for symbol in symbols:
+        if not mt5.symbol_select(symbol, True): continue
+        if not is_trading_hours(symbol): continue
+        tick = mt5.symbol_info_tick(symbol)
+        if not tick: continue
+        
+        for style_name, conf in pullback_config.items():
+            cache_key = f"{symbol}_{style_name}_pullback"
+            
+            # 1. Guards
+            if has_open_position_for_term(symbol, style_name): continue
+            
+            # 2. Check Trend Context (ADX > 30 = is_strong)
+            trend_dir, is_strong, ema20, ema50 = get_market_context(symbol, conf["trend_tf"])
+            if not is_strong or ema20 is None or ema50 is None: continue
+            
+            # 3. ตรวจสอบแท่งเทียนใน Entry Timeframe
+            rates = mt5.copy_rates_from_pos(symbol, conf["entry_tf"], 0, 10)
+            if rates is None or len(rates) < 5: continue
+            
+            curr_candle_time = rates[-1]['time']
+            if _pullback_last_candle_time.get(cache_key) == curr_candle_time:
+                continue
+                
+            c1, c2, c3 = rates[-2], rates[-3], rates[-4]  # c1 = แท่งล่าสุดที่พึ่งปิด
+            atr = get_latest_atr(symbol, conf["entry_tf"]) or 0.0010
+            
+            # ระยะความแม่นยำในการแตะเส้น EMA (Tolerance = 30% ของ ATR)
+            tolerance = atr * 0.3
+            
+            # ตรวจสอบการย่อตัวเข้าหาเส้น EMA
+            if trend_dir == 'UPTREND':
+                # ย่อลงมาแตะหรือต่ำกว่า EMA20 แต่ไม่ควรหลุด EMA50 ไกลเกินไป
+                if c1['low'] <= (ema20 + tolerance) and c1['close'] > ema50:
+                    pa_hit = False
+                    if math_is_bullish_pinbar(c1): pa_hit = "BullPinbar"
+                    elif math_is_bullish_engulfing(c2, c1): pa_hit = "BullEngulfing"
+                    
+                    if pa_hit:
+                        _pullback_last_candle_time[cache_key] = curr_candle_time
+                        
+                        # SL ไว้ใต้ EMA50 หรือจุดต่ำสุดของแท่ง ป้องกันการตบกลับ
+                        sl = ema50 - (atr * 0.5)
+                        if sl >= tick.ask: sl = tick.ask - (atr * 1.0)
+                        
+                        # TP 1.5x จากระยะ Risk (แบบตายตัวเพื่อเอา WinRate) 
+                        tp = tick.ask + abs(tick.ask - sl) * 1.5
+                        
+                        risk = STYLE_RISK_CONFIG.get(style_name, 1.0)
+                        magic = TERM_MAGIC.get(style_name, 99901)
+                        details = {"style": style_name, "trigger": f"EMA_Pullback_{pa_hit}"}
+                        
+                        print(f"🌟 [EMA Pullback] {symbol} {style_name} | {pa_hit} @ UPTREND EMA20")
+                        execute_market_order(symbol, mt5.ORDER_TYPE_BUY, sl, tp, risk, "EMA_Pullback", magic, details)
+                        
+            elif trend_dir == 'DOWNTREND':
+                # เด้งขึ้นมาแตะหรือสูงกว่า EMA20
+                if c1['high'] >= (ema20 - tolerance) and c1['close'] < ema50:
+                    pa_hit = False
+                    if math_is_bearish_pinbar(c1): pa_hit = "BearPinbar"
+                    elif math_is_bearish_engulfing(c2, c1): pa_hit = "BearEngulfing"
+                    
+                    if pa_hit:
+                        _pullback_last_candle_time[cache_key] = curr_candle_time
+                        
+                        sl = ema50 + (atr * 0.5)
+                        if sl <= tick.bid: sl = tick.bid + (atr * 1.0)
+                        
+                        tp = tick.bid - abs(tick.bid - sl) * 1.5
+                        
+                        risk = STYLE_RISK_CONFIG.get(style_name, 1.0)
+                        magic = TERM_MAGIC.get(style_name, 99901)
+                        details = {"style": style_name, "trigger": f"EMA_Pullback_{pa_hit}"}
+                        
+                        print(f"🌟 [EMA Pullback] {symbol} {style_name} | {pa_hit} @ DOWNTREND EMA20")
+                        execute_market_order(symbol, mt5.ORDER_TYPE_SELL, sl, tp, risk, "EMA_Pullback", magic, details)
+
 def main():
     print("\U0001f52b AI Sniper Engine (stream_executor.py) Online...")
     if not mt5.initialize():
@@ -737,7 +834,14 @@ def main():
             time.sleep(60)  # ตรวจซ้ำทุกนาที
             continue
 
-        # ── C. เช็คปุ่ม News Emergency (AI-driven FREEZE) ──
+        # ── C. Parallel Engine (EMA Pullback) ──
+        # ทำงานอิสระโดยไม่สนใจว่าจะมี Zone จาก AI หรือไม่
+        try:
+            check_ema_pullback_all_symbols()
+        except Exception as e:
+            log_error(f"EMA Pullback check error: {e}", exc_info=True)
+
+        # ── D. เช็คปุ่ม News Emergency (AI-driven FREEZE) ──
         news_env = blueprint.get("news_environment", {})
         if news_env.get("fundamental_bias") == "RISK_OFF" and "FREEZE" in news_env.get("trade_allowance", ""):
             log_info(f"🚨 NEWS FREEZE! New entries halted.")
@@ -810,7 +914,7 @@ def main():
                 
                 # ── D. Context-Aware SL ──
                 atr      = get_latest_atr(symbol, base_tf)
-                context, is_strong = get_market_context(symbol, base_tf)
+                context, is_strong, _e20, _e50 = get_market_context(symbol, base_tf)
                 
                 if is_strong:  # Trending Market: SL แคบ = Local Swing ล่าสุด
                     swing_low  = get_local_swing_low(rates, lookback=5)
