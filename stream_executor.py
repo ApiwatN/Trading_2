@@ -52,12 +52,12 @@ MAX_SPREAD_CONFIG = {
 # 💰 MONEY MANAGEMENT CONFIG
 # ==========================================
 
-# 1. Risk % ตาม Style (ไม่ใช่ 1% แบบ Fixed อีกต่อไป)
+# 1. Risk % ตาม Style
 STYLE_RISK_CONFIG = {
-    "sniper":      0.5,   # High-freq เข้าบ่อย → risk น้อยลง
-    "short_term":  1.0,   # Standard
-    "medium_term": 1.5,   # เข้าน้อย แต่ Setup ใหญ่ → risk มากขึ้นหน่อย
-    "long_term":   1.0,   # ใช้ SL ใหญ่มาก → lot เล็กอยู่แล้วโดย Lot Calc
+    "sniper":      1.0,   # High-freq → risk standard
+    "short_term":  1.5,   # Standard
+    "medium_term": 2.0,   # Setup ใหญ่ เข้าน้อย → risk มากขึ้น
+    "long_term":   2.0,   # SL ใหญ่ Lot เล็กอยู่แล้วโดย Lot Calc
 }
 
 # 2. Partial Close % ตาม Style (Dynamic Harvest)
@@ -68,8 +68,8 @@ STYLE_PARTIAL_CLOSE = {
     "long_term":   0.33,  # ออกแค่ 33% ตอน 1:1 → เหลือ Lot เยอะยาวนาน
 }
 
-# 3. Max Daily Loss (% ของ Balance ณ เริ่มต้นวัน)
-MAX_DAILY_LOSS_PERCENT = 3.0   # ถ้าขาดทุน > 3% ของ Balance ในวันเดียว → หยุดเทรดทั้งวัน
+# 3. Max Daily Loss = 10x ความเสี่ยงเพดที่สูงสุดในบรรดา Style (คำนวณอัตโนมัติจาก Config ด้านบน)
+MAX_DAILY_LOSS_PERCENT = max(STYLE_RISK_CONFIG.values()) * 10  # 2.0% * 10 = 20%
 
 # 4. Correlation Groups (ไม่อนุญาตเปิดพร้อมกันใน Group เดียวกัน)
 CORRELATION_GROUPS = [
@@ -78,6 +78,15 @@ CORRELATION_GROUPS = [
     ["XAUUSD.sml"],                                            # Safe-haven เดี่ยว
 ]
 MAX_CORRELATED_POSITIONS = 2  # เปิดพร้อมกันได้สูงสุด 2 คู่ใน Group เดียว
+
+# 5. Order Cooldown Guard (ป้องกันยิง Order ซ้ำรัวๆ ใน Symbol+Style เดียวกัน)
+ORDER_COOLDOWN_SECONDS = {
+    "sniper":      60,    # 1 นาที (รอ 1 แท่ง M1)
+    "short_term":  300,   # 5 นาที (รอ 1 แท่ง M5)
+    "medium_term": 900,   # 15 นาที (รอ 1 แท่ง M15)
+    "long_term":   3600,  # 1 ชั่วโมง (รอ 1 แท่ง H1)
+}
+_last_order_time: dict = {}  # key: "{symbol}_{style}" → unix timestamp
 
 # ==========================================
 # 🛡️ DAILY LOSS GUARD
@@ -388,12 +397,23 @@ def execute_market_order(symbol, order_type, sl_price, tp1_price, risk_percent=1
     tick = mt5.symbol_info_tick(symbol)
     if not tick:
         return None
-    
+
     # ── GUARD 2: Dynamic Spread Filter ──
     current_spread = tick.ask - tick.bid
     max_allowed = MAX_SPREAD_CONFIG.get(symbol, 0.00035)
     if current_spread > max_allowed:
         log_info(f"⛔ [SPREAD] Trade skipped [{symbol}]: spread={current_spread:.5f} > max={max_allowed:.5f}")
+        return None
+
+    # ── GUARD 3: Order Cooldown (ป้องกันยิงซ้ำรัวๆ) ──
+    style_key = (details or {}).get("style", "short_term").lower()
+    cooldown_key = f"{symbol}_{style_key}"
+    cooldown_secs = ORDER_COOLDOWN_SECONDS.get(style_key, 300)
+    last_time = _last_order_time.get(cooldown_key, 0)
+    elapsed = time.time() - last_time
+    if elapsed < cooldown_secs:
+        remaining = int(cooldown_secs - elapsed)
+        log_info(f"⏳ [COOLDOWN] {symbol} {style_key.upper()} blocked — wait {remaining}s more (cooldown={cooldown_secs}s)")
         return None
 
     entry_price = tick.ask if order_type == mt5.ORDER_TYPE_BUY else tick.bid
@@ -431,13 +451,16 @@ def execute_market_order(symbol, order_type, sl_price, tp1_price, risk_percent=1
         log_error(f"Order Failed [{symbol}]: {result.comment}")
     else:
         direction = "BUY" if order_type == mt5.ORDER_TYPE_BUY else "SELL"
-        print(f"\U0001f3af EXEC_HIT! {direction} {symbol} ({strategy}) | Lot:{lot_size} | Entry:{entry_price:.5f} | SL:{sl_price:.5f}")
+        print(f"\U0001f3af EXEC_HIT! {direction} {symbol} ({strategy}) | Lot:{lot_size} | Entry:{entry_price:.5f} | SL:{adj_sl:.5f}")
         
         ticket = result.order
         if details:
             phase_tracker[f"{ticket}_meta"] = details
             save_phase_state(phase_tracker)
-            
+        
+        # ✅ บันทึกเวลาล่าสุดเพื่อ Cooldown Guard (ป้องกันยิงซ้ำรัวๆ)
+        _last_order_time[cooldown_key] = time.time()
+
         # ยิงแจ้งเตือนเข้า Telegram
         if send_new_order_alert:
             # ใช้ thread ยิงเพื่อไม่ให้ถ่วงกระบวนการเทรด
