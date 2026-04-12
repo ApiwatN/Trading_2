@@ -87,46 +87,62 @@ Generate highly precise trading zones for downstream Python Execution Streams to
             with open(pf_path, "r", encoding="utf-8") as f:
                prompt += f"### {pf}\n{f.read()}\n"
                
-    # ── 3. หอบเอา Technical Structure เฉพาะวงกว้าง ──
-    target_tfs = ["D1", "H4", "H1", "M30", "M15"]
+    # ── 3. หอบเอา Technical Structure (DATA COMPRESSION STRATEGY) ──
+    # M1, M5 -> 60 bars
+    # M15, M30 -> 120 bars
+    # H1, H4, D1 -> 250 bars
+    target_tfs = ["D1", "H4", "H1", "M30", "M15", "M5", "M1"]
     symbols = ["EURUSD.sml", "GBPUSD.sml", "USDJPY.sml", "USDCAD", "USDCHF", "AUDUSD.sml", "NZDUSD", "XAUUSD.sml", "US30"]
     
-    prompt += "\n## 📈 STRUCTURAL CHART DATA (LATEST 500 BARS OHLCV & INDICATORS)\n"
+    prompt += "\n## 📈 STRUCTURAL CHART DATA (COMPRESSED OHLCV & INDICATORS)\n"
     
     for symbol in symbols:
-        prompt += f"### SYMBOL: {symbol}\n"
+        has_data = False
+        sym_prompt = f"### SYMBOL: {symbol}\n"
         for tf in target_tfs:
             tech_file = os.path.join(BASE_DIR, "tech", f"{symbol}_{tf}_tech.csv")
             ind_file = os.path.join(BASE_DIR, "indicator", f"{symbol}_{tf}_indicator.csv")
             
-            # ควบรวม Tech + Indicator เพื่อประหยัด Tokens ให้เหลือบรรทัดละ Column เดียว
             if os.path.exists(tech_file) and os.path.exists(ind_file):
                 try:
                     df_t = pd.read_csv(tech_file, index_col="time")
                     df_i = pd.read_csv(ind_file, index_col="time")
                     
-                    # หั่นคอลัมน์ที่ไม่จำเป็นออก เลี้ยงแต่สิ่งที่ใช้ลากเส้นโซน
                     cols_to_keep = [col for col in ['EMA_20','EMA_50','RSI_14','ATR_14'] if col in df_i.columns]
                     merged = df_t[['high', 'low', 'close']].join(df_i[cols_to_keep], how="left").fillna(0)
-                    
-                    # ลดทศนิยมทิ้งเพื่อประหยัด Token ขยะ (แต่คงไว้ 5 ตำแหน่งเพื่อรักษา Micro-pip ของคู่เงิน Forex)
                     merged = merged.round(5)
                     
-                    # Data Pre-Processor (Token Compression Strategy)
-                    if tf in ["M15", "M30"]:
-                        merged = merged.tail(60) # M15/M30 แค่ 60 แท่งล่าสุดพอหา PA
-                    elif tf == "H1":
-                        merged = merged.tail(120) # H1 ถอยไป 120 แท่ง (1 สัปดาห์)
+                    # Data Compression Logic
+                    if tf in ["M1", "M5"]:
+                        merged = merged.tail(60)
+                    elif tf in ["M15", "M30"]:
+                        merged = merged.tail(120)
                     else:
-                        merged = merged.tail(250) # H4 และ D1 ถอยไปลึกที่สุดเพื่อหา Order Blocks
+                        merged = merged.tail(250)
                         
                     csv_string = merged.to_csv()
-                    prompt += f"==== {tf} MTF DATA (Summary {len(merged)} bars) ====\n{csv_string}\n"
+                    sym_prompt += f"==== {tf} MTF DATA (Summary {len(merged)} bars) ====\n{csv_string}\n"
+                    has_data = True
                 except Exception as e:
-                    prompt += f"Error merging {tf}: {e}\n"
+                    pass
+        if has_data:
+            prompt += sym_prompt
     
     # ── 4. สั่งจัดหน้าตาผลลัพธ์ JSON สุดท้าย (Strict Enum Code for Python Parsing) ──
     prompt += """
+## KEY LEVEL DEFINITIONS
+Please classify "key_level_type" as one of the following:
+1. "OB+FVG": Order Block with Fair Value Gap.
+2. "Liquidity Sweep": Sweep of major highs/lows before reversal.
+3. "HVN": High Volume Node (if identifiable).
+4. "Flip Zone": Broken S/R flipped support to resistance or vice versa.
+
+## Trading Styles Definition
+1. "sniper": Trend: H1/M30 | Zone: M30/M15 | Entry: M5/M1
+2. "short_term": Trend: H4/H1 | Zone: H1/M30 | Entry: M15/M5
+3. "medium_term": Trend: D1/H4 | Zone: H4/H1 | Entry: M30/M15
+4. "long_term": Trend: W1/D1 | Zone: D1/H4 | Entry: H1/M30
+
 ## OUTPUT FORMAT
 Reply with ONLY a valid JSON object matching the following structure exactly (no markdown formatting block). 
 Do NOT use freestyle English inside `pa_trigger`. You MUST use one of the ENUMS shown in the example.
@@ -134,15 +150,17 @@ Do NOT use freestyle English inside `pa_trigger`. You MUST use one of the ENUMS 
   "news_environment": { "fundamental_bias": "RISK_OFF", "trade_allowance": "SELL_ONLY" },
   "zones": {
     "XAUUSD.sml": {
-      "short_term": {
-        "base_tf": "M15",
+      "sniper": {
+        "base_tf": "M30",
         "trigger_tf": "M5",
+        "key_level_type": "Liquidity Sweep",
         "resistance": [4800.50, 4820.00],
         "support": [4750.60, 4735.00],
         "pa_trigger": ["PINBAR_REJECTION", "BULLISH_ENGULFING", "MARUBOZU", "TWEEZER_BOTTOM", "BULLISH_HARAMI", "MORNING_STAR"],
         "allow_fake_out": true,
         "allow_front_run": false
       },
+      "short_term": { ... },
       "medium_term": { ... },
       "long_term": { ... }
     }

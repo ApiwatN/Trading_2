@@ -285,12 +285,46 @@ def extract_json(text: str) -> dict | None:
     return None
 
 # ─────────────────────────────────────────────
+# 4.5. NEWS DEDUPLICATION ALGORITHM
+# ─────────────────────────────────────────────
+def deduplicate_news(contents: dict) -> dict:
+    import difflib
+    print("🧹 [DEDUPLICATE] กำลังกำจัดข่าวและหัวข้อซ้ำซ้อนด้วย NLP Similarity...")
+    merged_lines = []
+    
+    for source, text in contents.items():
+        if source == "ForexFactory.md": continue # Exclude calendar actuals
+        
+        lines = text.split('\n')
+        new_text = []
+        for line in lines:
+            line_str = line.strip()
+            if len(line_str) < 15:
+                new_text.append(line)
+                continue
+            
+            is_duplicate = False
+            for past_line in merged_lines[-200:]:
+                if len(past_line) > 15:
+                    ratio = difflib.SequenceMatcher(None, line_str, past_line).ratio()
+                    if ratio > 0.80:
+                        is_duplicate = True
+                        break
+            
+            if not is_duplicate:
+                merged_lines.append(line_str)
+                new_text.append(line)
+                
+        contents[source] = '\n'.join(new_text)
+    return contents
+
+# ─────────────────────────────────────────────
 # 5. CLI PIPELINE
 # ─────────────────────────────────────────────
 def main():
     os.makedirs(BRAIN_DIR, exist_ok=True)
-    print("📰 โหลดข่าว (โหมดออฟไลน์ API)...")
     news = read_news_files()
+    news = deduplicate_news(news)
     
     # ── Inject Live Scraped Data ──
     live_cal = scrape_calendar_actuals()

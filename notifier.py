@@ -88,9 +88,10 @@ def get_win_rate():
         print(f"❌ Error calculating Win Rate: {e}")
         return 0.0, 0, 0
 
-def send_new_order_alert(symbol, direction, strategy, entry_price, lot_size):
-    """ยิงแจ้งเตือนเมื่อเปิดออเดอร์ใหม่"""
+def send_new_order_alert(symbol, direction, entry_price, lot_size, details=None):
+    """ยิงแจ้งเตือนเมื่อเปิดออเดอร์ใหม่ พร้อมรายละเอียดแบบ SMC Hybrid AI"""
     win_rate, wins, total = get_win_rate()
+    if details is None: details = {}
     
     icon = "🟢" if direction.upper() == "BUY" else "🔴"
     
@@ -98,8 +99,16 @@ def send_new_order_alert(symbol, direction, strategy, entry_price, lot_size):
     msg += f"────────────────\n"
     msg += f"<b>{icon} Pair:</b> {symbol}\n"
     msg += f"<b>📈 Action:</b> {direction.upper()} (Lot: {lot_size})\n"
-    msg += f"<b>📌 Entry:</b> {entry_price}\n"
-    msg += f"<b>🧠 Strategy:</b> {strategy}\n"
+    msg += f"<b>📌 Entry:</b> {entry_price:.5f}\n"
+    msg += f"────────────────\n"
+    msg += f"📌 <b>Trade Style:</b> {details.get('style', 'N/A')}\n"
+    msg += f"🧭 <b>Trend Control:</b> {details.get('trend', 'N/A')}\n"
+    msg += f"📰 <b>News Bias:</b> {details.get('news_trend', 'N/A')}\n"
+    msg += f"🎯 <b>Zone TF:</b> {details.get('zone_tf', 'N/A')}\n"
+    msg += f"🗝️ <b>Key Level Type:</b> {details.get('key_level', 'N/A')}\n"
+    msg += f"⏱️ <b>Entry TF:</b> {details.get('entry_tf', 'N/A')}\n"
+    msg += f"⚡ <b>Entry Trigger:</b> {details.get('trigger', 'N/A')}\n"
+    msg += f"💰 <b>Risk/Structure:</b> SL placement @ {details.get('risk', 'N/A')}\n"
     msg += f"────────────────\n"
     msg += f"📊 <b>Win Rate ปัจจุบัน:</b> {win_rate:.1f}% ({wins}/{total} ไม้)\n"
     

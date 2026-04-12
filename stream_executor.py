@@ -144,8 +144,8 @@ def get_latest_atr(symbol, tf_name):
     return None
 
 # Magic Numbers → ใช้แยกสายงานระยะ
-# short_term=99901, medium_term=99902, long_term=99903
-TERM_MAGIC = {"short_term": 99901, "medium_term": 99902, "long_term": 99903}
+# sniper=99900, short_term=99901, medium_term=99902, long_term=99903
+TERM_MAGIC = {"sniper": 99900, "short_term": 99901, "medium_term": 99902, "long_term": 99903}
 ALL_MAGICS  = set(TERM_MAGIC.values())
 
 def has_open_position_for_term(symbol, term_name):
@@ -242,7 +242,7 @@ def calculate_dynamic_lot(symbol, sl_price, entry_price, risk_percent=1.0):
     if lot_size > sym_info.volume_max: lot_size = sym_info.volume_max
     return lot_size
 
-def execute_market_order(symbol, order_type, sl_price, tp1_price, risk_percent=1.0, strategy="", magic=99999):
+def execute_market_order(symbol, order_type, sl_price, tp1_price, risk_percent=1.0, strategy="", magic=99999, details=None):
     tick = mt5.symbol_info_tick(symbol)
     entry_price = tick.ask if order_type == mt5.ORDER_TYPE_BUY else tick.bid
     lot_size = calculate_dynamic_lot(symbol, sl_price, entry_price, risk_percent)
@@ -279,7 +279,7 @@ def execute_market_order(symbol, order_type, sl_price, tp1_price, risk_percent=1
         if send_new_order_alert:
             # ใช้ thread ยิงเพื่อไม่ให้ถ่วงกระบวนการเทรด
             import threading
-            threading.Thread(target=send_new_order_alert, args=(symbol, direction, strategy, entry_price, lot_size), daemon=True).start()
+            threading.Thread(target=send_new_order_alert, args=(symbol, direction, entry_price, lot_size, details), daemon=True).start()
             
     return result
 
@@ -400,9 +400,13 @@ def manage_open_positions():
         # PHASE 2: ATR-Based Trailing Stop (ขยับตาม ATR)
         # ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
         elif current_phase == "phase_1":
+            rates = mt5.copy_rates_from_pos(symbol, mt5.TIMEFRAME_M15, 0, 10)
+            if not rates or len(rates) < 10: continue
+            
             if is_buy:
-                trail_sl = round(current_price - (1.0 * atr), 5)  # BUY → SL ลอยตาม 1*ATR ใต้ราคา
-                if trail_sl > current_sl:  # Trailing เพิ่มขึ้นเท่านั้น ห้ามลด!
+                swing_low = get_local_swing_low(rates, lookback=5)
+                trail_sl = round(swing_low - (0.2 * atr), 5)  # BUY → SL ตามก้น Swing Low ต่ำกว่านิดหน่อย
+                if trail_sl > current_sl and trail_sl < current_price:  # Trailing เพิ่มขึ้นเท่านั้น
                     modify_request = {
                         "action": mt5.TRADE_ACTION_SLTP,
                         "position": ticket,
@@ -412,8 +416,9 @@ def manage_open_positions():
                     mt5.order_send(modify_request)
                     print(f"[{datetime.now().strftime('%H:%M:%S')}] 📈 Trail SL UP | {symbol} #{ticket} → SL: {current_sl:.5f} ➜ {trail_sl:.5f}")
             else:
-                trail_sl = round(current_price + (1.0 * atr), 5)  # SELL → SL ลอยตาม 1*ATR เหนือราคา
-                if trail_sl < current_sl:  # Trailing ลดลงเท่านั้น ห้ามเพิ่ม!
+                swing_high = get_local_swing_high(rates, lookback=5)
+                trail_sl = round(swing_high + (0.2 * atr), 5)  # SELL → SL ตามยอด Swing High สูงกว่านิดหน่อย
+                if trail_sl < current_sl and trail_sl > current_price:  # Trailing ลดลงเท่านั้น
                     modify_request = {
                         "action": mt5.TRADE_ACTION_SLTP,
                         "position": ticket,
@@ -439,6 +444,37 @@ def manage_open_positions():
 # ==========================================
 last_warning_mins = 0
 
+def is_trading_hours(symbol):
+    tick = mt5.symbol_info_tick(symbol)
+    if not tick: return False
+    server_time = datetime.fromtimestamp(tick.time)
+    # Friday 21:00 to Monday 01:00 MT5 Time is Weekend Off
+    if server_time.weekday() == 4 and server_time.hour >= 21: return False
+    if server_time.weekday() == 5: return False
+    if server_time.weekday() == 6: return False
+    if server_time.weekday() == 0 and server_time.hour < 1: return False
+    return True
+
+def log_trade_journal(ticket, symbol, profit_money, term_name):
+    # Journal logging logic
+    journal_file = os.path.join(BASE_DIR, "port", "trade_journal.json")
+    try:
+        data = []
+        if os.path.exists(journal_file):
+            with open(journal_file, "r") as f:
+                data = json.load(f)
+        data.append({
+            "ticket": ticket,
+            "symbol": symbol,
+            "profit": profit_money,
+            "style": term_name,
+            "time": datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+        })
+        os.makedirs(os.path.dirname(journal_file), exist_ok=True)
+        with open(journal_file, "w") as f:
+            json.dump(data[-1000:], f, indent=2)
+    except: pass
+
 def get_zones():
     global last_warning_mins
     zone_file = os.path.join(BASE_DIR, "brain", "trading_zones.json")
@@ -461,8 +497,8 @@ def main():
         
     last_candle_open_time = {}
     known_tickets = set()
-    term_dict = ["short_term", "medium_term", "long_term"]
-    tf_map_str = {"M5": mt5.TIMEFRAME_M5, "M15": mt5.TIMEFRAME_M15, "H1": mt5.TIMEFRAME_H1, "H4": mt5.TIMEFRAME_H4}
+    term_dict = ["sniper", "short_term", "medium_term", "long_term"]
+    tf_map_str = {"M1": mt5.TIMEFRAME_M1, "M5": mt5.TIMEFRAME_M5, "M15": mt5.TIMEFRAME_M15, "M30": mt5.TIMEFRAME_M30, "H1": mt5.TIMEFRAME_H1, "H4": mt5.TIMEFRAME_H4}
     
     while True:
         # ── A. บริหาร Position ที่เปิดอยู่ก่อนเสมอ (Trade Manager) ──
@@ -476,6 +512,10 @@ def main():
                 if deals and send_close_order_alert:
                     profit = sum(d.profit for d in deals)
                     sym = deals[0].symbol
+                    magic = deals[0].magic
+                    term_name = next((k for k, v in TERM_MAGIC.items() if v == magic), "Unknown")
+                    log_trade_journal(tic, sym, profit, term_name)
+                    
                     import threading
                     threading.Thread(target=send_close_order_alert, args=(tic, sym, profit), daemon=True).start()
         known_tickets = current_active_tickets
@@ -498,6 +538,8 @@ def main():
             if not mt5.symbol_select(symbol, True): continue
             tick = mt5.symbol_info_tick(symbol)
             if not tick: continue
+            
+            if not is_trading_hours(symbol): continue
             
             # ── C. Duplicate Guard: เช็ค Term-level ไม่ใช่ Symbol-level ──
             # (ย้าย Guard เข้ามาอยู่ IN loop เพื่อให้แต่ละ Term วิ่งอิสระ)
@@ -568,6 +610,10 @@ def main():
                 trigger_buy, trigger_sell = False, False
                 strategy_matched = ""
                 
+                # Check Momentum Approach (Impulsive Move)
+                c1_body = abs(c1['open'] - c1['close'])
+                is_impulsive = bool(atr and (c1_body > atr * 1.0))
+                
                 # ข้อมูล Volume
                 avg_vol = get_average_volume(rates, 10)
                 curr_vol = c1['tick_volume']
@@ -591,6 +637,9 @@ def main():
                     if trigger_buy and not has_vol_conf:
                         print(f"[{datetime.now().strftime('%H:%M:%S')}] \U0001f6d1 [SKIP BUY] {symbol} {strategy_matched} ล้มเหลวเพราะวอลลุ่มน้อยเกินไป ({vol_str})")
                         trigger_buy, strategy_matched = False, ""
+                    elif trigger_buy and is_impulsive:
+                        print(f"[{datetime.now().strftime('%H:%M:%S')}] ⚡ [SKIP BUY] {symbol} Impulsive Approach (หลีกเลี่ยงการจับมีดร่วง)")
+                        trigger_buy, strategy_matched = False, ""
                     elif trigger_buy:
                         strategy_matched += f" ({vol_str})"
 
@@ -604,7 +653,17 @@ def main():
                     if hit_sweep: tag += " (FakeoutSweep)"
                     elif hit_miss: tag += " (FrontRun)"
                     tag += f" [{sl_mode}]"
-                    execute_market_order(symbol, mt5.ORDER_TYPE_BUY, buy_sl, buy_tp1, risk_percent=1.0, strategy=f"{term_name}_{tag}", magic=term_magic)
+                    details = {
+                        "style": term_name.upper(),
+                        "trend": context,
+                        "news_trend": news_env.get("fundamental_bias", "N/A"),
+                        "zone_tf": base_tf_str,
+                        "key_level": plan.get("key_level_type", "S/R Zone"),
+                        "entry_tf": trigger_tf_str,
+                        "trigger": strategy_matched,
+                        "risk": f"{sl_mode.upper()} Trailing"
+                    }
+                    execute_market_order(symbol, mt5.ORDER_TYPE_BUY, buy_sl, buy_tp1, risk_percent=1.0, strategy=f"{term_name}_{tag}", magic=term_magic, details=details)
                     
                 # ── ฝั่ง SELL ──
                 hit_perfect_res = (c1['high'] >= res_low and c1['close'] <= res_high)
@@ -622,6 +681,9 @@ def main():
                     if trigger_sell and not has_vol_conf:
                         print(f"[{datetime.now().strftime('%H:%M:%S')}] \U0001f6d1 [SKIP SELL] {symbol} {strategy_matched} ล้มเหลวเพราะวอลลุ่มน้อยเกินไป ({vol_str})")
                         trigger_sell, strategy_matched = False, ""
+                    elif trigger_sell and is_impulsive:
+                        print(f"[{datetime.now().strftime('%H:%M:%S')}] ⚡ [SKIP SELL] {symbol} Impulsive Approach (หลีกเลี่ยงสวนเทรนด์พุ่งจัด)")
+                        trigger_sell, strategy_matched = False, ""
                     elif trigger_sell:
                         strategy_matched += f" ({vol_str})"
 
@@ -635,7 +697,17 @@ def main():
                     if hit_sweep_res: tag += " (FakeoutSweep)"
                     elif hit_miss_res: tag += " (FrontRun)"
                     tag += f" [{sl_mode}]"
-                    execute_market_order(symbol, mt5.ORDER_TYPE_SELL, sell_sl, sell_tp1, risk_percent=1.0, strategy=f"{term_name}_{tag}", magic=term_magic)
+                    details = {
+                        "style": term_name.upper(),
+                        "trend": context,
+                        "news_trend": news_env.get("fundamental_bias", "N/A"),
+                        "zone_tf": base_tf_str,
+                        "key_level": plan.get("key_level_type", "S/R Zone"),
+                        "entry_tf": trigger_tf_str,
+                        "trigger": strategy_matched,
+                        "risk": f"{sl_mode.upper()} Trailing"
+                    }
+                    execute_market_order(symbol, mt5.ORDER_TYPE_SELL, sell_sl, sell_tp1, risk_percent=1.0, strategy=f"{term_name}_{tag}", magic=term_magic, details=details)
 
         # ── F. Dashboard Exporter ──
         try:
