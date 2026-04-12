@@ -142,7 +142,44 @@ Generate highly precise trading zones for downstream Python Execution Streams to
                     pass
         if has_data:
             prompt += sym_prompt
-    
+
+    # ── 4. ฉีด SMC Zones (Math-precomputed by tech.py) ──
+    # AI จะเห็น FVG/BOS/OB ที่ Math คำนวณได้แล้ว → ทำหน้าที่ "ยืนยัน" ไม่ใช่ "สร้าง" Zones เอง
+    smc_dir = os.path.join(BASE_DIR, "brain", "smc")
+    if os.path.isdir(smc_dir):
+        smc_summary = "\n## 🧠 PRE-COMPUTED SMC ZONES (Deterministic Math — DO NOT OVERRIDE)\n"
+        smc_summary += "These FVG/BOS/OB levels were calculated from raw OHLCV data by a deterministic algorithm.\n"
+        smc_summary += "Use them as CONFIRMED structural reference points. Your task is to SELECT the most relevant ones based on\n"
+        smc_summary += "current market context and construct trade zones around them.\n\n"
+
+        smc_files = sorted([
+            f for f in os.listdir(smc_dir)
+            if f.endswith("_smc.json")
+        ])
+        for smc_file in smc_files:
+            try:
+                with open(os.path.join(smc_dir, smc_file), "r", encoding="utf-8") as f:
+                    smc_data = json.load(f)
+                sym = smc_data.get("symbol", "")
+                tf  = smc_data.get("tf", "")
+                obs = smc_data.get("ob", [])
+                fvgs = smc_data.get("fvg", [])
+                boses = smc_data.get("bos", [])
+                if obs or fvgs:
+                    smc_summary += f"### {sym} [{tf}]\n"
+                    if obs:
+                        for ob in obs[-5:]:  # แสดง 5 OB ล่าสุด
+                            smc_summary += f"  OB({ob.get('ob_type','?')}) [{ob.get('quality','?')}]: H={ob.get('ob_high'):.5f} L={ob.get('ob_low'):.5f}\n"
+                    if fvgs:
+                        for fvg in fvgs[-3:]:  # แสดง 3 FVG ล่าสุด
+                            smc_summary += f"  FVG({fvg.get('fvg_type','?')}): Top={fvg.get('fvg_top'):.5f} Bot={fvg.get('fvg_bottom'):.5f}\n"
+                    if boses:
+                        last_bos = boses[-1]
+                        smc_summary += f"  Latest BOS: {last_bos.get('bos_type')} @ {last_bos.get('broken_level'):.5f}\n"
+                    smc_summary += "\n"
+            except Exception:
+                pass
+        prompt += smc_summary
     # ── 4. สั่งจัดหน้าตาผลลัพธ์ JSON สุดท้าย ──
     prompt += """
 ## KEY LEVEL DEFINITIONS
