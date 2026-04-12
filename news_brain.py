@@ -285,16 +285,72 @@ def extract_json(text: str) -> dict | None:
     return None
 
 # ─────────────────────────────────────────────
-# 4.5. NEWS DEDUPLICATION ALGORITHM
+# 4.5. SEMANTIC NEWS DEDUPLICATION (Phase 3)
+#      ใช้ Event Tag + Numeric Divergence แทน String Similarity
 # ─────────────────────────────────────────────
+
+# Event Tag definitions — จับ keyword ใน headline แล้ว canonicalize
+EVENT_TAGS = {
+    "CPI":       ["cpi", "consumer price", "inflation", "core inflation"],
+    "NFP":       ["nfp", "non-farm", "payroll", "employment change"],
+    "FOMC":      ["fomc", "fed rate", "federal reserve", "interest rate decision", "powell"],
+    "GDP":       ["gdp", "gross domestic product"],
+    "PMI":       ["pmi", "purchasing managers"],
+    "RETAIL":    ["retail sales"],
+    "JOBS":      ["jobless", "unemployment", "initial claims"],
+    "ISM":       ["ism", "services index"],
+    "PPI":       ["ppi", "producer price"],
+    "TRADE":     ["trade balance", "current account"],
+}
+
+def extract_event_tag(headline: str) -> str | None:
+    """
+    ระบุ Event Tag ของ headline เช่น 'CPI', 'NFP', 'FOMC'
+    คืนค่า None ถ้าไม่มี Tag ที่ตรงกัน
+    """
+    hl = headline.lower()
+    for tag, keywords in EVENT_TAGS.items():
+        for kw in keywords:
+            if kw in hl:
+                return tag
+    return None
+
+def extract_numeric_value(text: str) -> float | None:
+    """
+    ดึงตัวเลขเศรษฐกิจสำคัญออกมาจาก Headline
+    เช่น '+0.3%', '-0.1', '2.5%' → float
+    """
+    m = re.search(r'([+-]?\d+\.?\d*)\s*%', text)
+    if m:
+        return float(m.group(1))
+    return None
+
 def deduplicate_news(contents: dict) -> dict:
-    import difflib
-    print("🧹 [DEDUPLICATE] กำลังกำจัดข่าวและหัวข้อซ้ำซ้อนด้วย NLP Similarity...")
-    merged_lines = []
+    """
+    Semantic Deduplication ด้วย Event Tag + Numeric Divergence Guard
     
+    Logic:
+    1. ถ้า headline มี Event Tag เดียวกัน (เช่น CPI) → เก็บแค่ 1 รายการ
+    2. ถ้าตัวเลขขัดแย้งกัน (เช่น +0.1 vs -0.1) → mark ว่า CONFLICTING
+    3. Headline ที่สั้นเกิน (<15 chars) และไม่มี Tag → ตัดทิ้ง Noise
+    """
+    import difflib
+    print("🧹 [DEDUPLICATE] Semantic dedup via Event Tag + Numeric Guard...")
+    
+    event_seen: dict[str, tuple[str, float | None]] = {}  # tag → (headline, value)
+    conflicting_tags: set[str] = set()
+    merged_lines = []  # used for non-event fallback dedup
+
+    def is_string_dup(line: str) -> bool:
+        for past in merged_lines[-150:]:
+            if len(past) > 15 and difflib.SequenceMatcher(None, line, past).ratio() > 0.80:
+                return True
+        return False
+
     for source, text in contents.items():
-        if source == "ForexFactory.md": continue # Exclude calendar actuals
-        
+        if source == "ForexFactory.md":
+            continue  # calendar actuals — อย่าแตะ
+
         lines = text.split('\n')
         new_text = []
         for line in lines:
@@ -302,21 +358,86 @@ def deduplicate_news(contents: dict) -> dict:
             if len(line_str) < 15:
                 new_text.append(line)
                 continue
-            
-            is_duplicate = False
-            for past_line in merged_lines[-200:]:
-                if len(past_line) > 15:
-                    ratio = difflib.SequenceMatcher(None, line_str, past_line).ratio()
-                    if ratio > 0.80:
-                        is_duplicate = True
-                        break
-            
-            if not is_duplicate:
-                merged_lines.append(line_str)
-                new_text.append(line)
-                
+
+            tag = extract_event_tag(line_str)
+
+            if tag:
+                val = extract_numeric_value(line_str)
+                if tag not in event_seen:
+                    # บันทึก event นี้เป็นครั้งแรก
+                    event_seen[tag] = (line_str, val)
+                    new_text.append(line)
+                else:
+                    _, prev_val = event_seen[tag]
+                    if prev_val is not None and val is not None:
+                        # Numeric Divergence Guard
+                        if (prev_val > 0 and val < 0) or (prev_val < 0 and val > 0):
+                            conflicting_tags.add(tag)
+                            print(f"  ⚠️ [CONFLICT] {tag}: {prev_val} vs {val} — marked NEUTRAL")
+                    # ไม่เพิ่ม duplicate event เข้า prompt
+            else:
+                # ไม่มี Event Tag → fallback ใช้ String Similarity
+                if not is_string_dup(line_str):
+                    merged_lines.append(line_str)
+                    new_text.append(line)
+
         contents[source] = '\n'.join(new_text)
+
+    # ฝัง Conflict warnings กลับเข้า content เพื่อให้ AI รู้
+    if conflicting_tags:
+        conflict_note = "\n".join(
+            f"⚠️ CONFLICTING DATA DETECTED FOR EVENT: {tag} — TREAT AS NEUTRAL"
+            for tag in conflicting_tags
+        )
+        contents["_conflict_warnings"] = conflict_note
+        print(f"  📋 Conflict notes injected for: {conflicting_tags}")
+
     return contents
+
+
+# ─────────────────────────────────────────────
+# 4.6. PRE-NEWS BLACKOUT WINDOW (Phase 3)
+#      บล็อกออเดอร์ 15 นาทีก่อนและหลังข่าวแดง
+# ─────────────────────────────────────────────
+def check_news_blackout_window(calendar_text: str,
+                                minutes_before: int = 15,
+                                minutes_after: int = 15) -> bool:
+    """
+    อ่าน ForexFactory Calendar text ที่ scrape มาแล้ว
+    ถ้าเวลาปัจจุบันอยู่ใน window ±X นาที ของข่าว High Impact (Red) →  return True
+
+    Args:
+        calendar_text: string output จาก scrape_calendar_actuals()
+        minutes_before: นาทีก่อนข่าว ที่จะ Blackout
+        minutes_after:  นาทีหลังข่าว ที่จะ Blackout
+
+    Returns:
+        True = ห้ามเข้าเทรด, False = ปลอดภัยเข้าเทรดได้
+    """
+    now = datetime.now()
+    
+    # Pattern: จับ lines ที่มี [High] หรือ [RED] อยู่
+    # ForexFactory format: "08:30 | USD | CPI m/m | High | ..."
+    high_impact_pattern = re.compile(
+        r'(\d{1,2}:\d{2})\s*[|–-]\s*\w+\s*[|–-]\s*.*?High',
+        re.IGNORECASE
+    )
+    
+    for match in high_impact_pattern.finditer(calendar_text):
+        time_str = match.group(1)
+        try:
+            news_time = datetime.strptime(
+                f"{now.strftime('%Y-%m-%d')} {time_str}", "%Y-%m-%d %H:%M"
+            )
+            diff_minutes = (now - news_time).total_seconds() / 60
+            # อยู่ใน window [-(before), +(after)]
+            if -minutes_before <= diff_minutes <= minutes_after:
+                print(f"🚫 [BLACKOUT] High-impact news at {time_str} — blocking trades!")
+                return True
+        except ValueError:
+            continue
+    
+    return False
 
 # ─────────────────────────────────────────────
 # 5. CLI PIPELINE

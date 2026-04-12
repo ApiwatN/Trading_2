@@ -3,11 +3,19 @@ sys.stdout.reconfigure(encoding='utf-8')
 import os
 import json
 import time
+import logging
 import threading
 import subprocess
 import re
 from datetime import datetime
 import pandas as pd
+
+from bot_utils import (
+    log_info, log_error, log_critical,
+    atomic_write_json, safe_read_json,
+    set_global_halt, is_global_halt,
+    send_error_alert
+)
 
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 
@@ -25,33 +33,40 @@ def run_script(script_name):
 def tech_loop():
     """ดึงกราฟและพอร์ตใหม่ทุก 10 นาที"""
     while True:
-        run_script("tech.py")
-        print(f"[{datetime.now().strftime('%H:%M:%S')}] ⏳ Tech Loop Sleeping for 10 mins...")
+        try:
+            run_script("tech.py")
+        except Exception as e:
+            log_error("tech_loop crashed", exc_info=True)
+            send_error_alert(f"tech_loop error: {e}")
+        log_info("⏳ Tech Loop Sleeping for 10 mins...")
         time.sleep(600)
 
 def news_loop():
     """เช็คเวลาข่าว ถงเวลาค่อยยิง News Aggregator + AI Sentiment"""
     while True:
-        next_run_file = os.path.join(BASE_DIR, "news", "next_run.md")
-        should_run = False
-        if os.path.exists(next_run_file):
-            try:
-                with open(next_run_file, "r", encoding="utf-8") as f:
-                    data = json.load(f)
-                    next_time = datetime.strptime(data["next_run_time"], "%Y-%m-%d %H:%M:%S")
-                    if datetime.now() >= next_time:
-                        should_run = True
-            except Exception:
-                should_run = True # ถ้าไฟล์เสีย ให้วิ่ง 1 รอบเพื่อสร้างไฟล์ใหม่
-        else:
-            should_run = True
-            
-        if should_run:
-            run_script("news.py")
-            run_script("news_brain.py")
-            print(f"[{datetime.now().strftime('%H:%M:%S')}] ✅ News Pipeline Complete. Waiting for next window...")
-        
-        # ตรวจสอบ Timestamp ทุก 60 วินาที
+        try:
+            next_run_file = os.path.join(BASE_DIR, "news", "next_run.md")
+            should_run = False
+            if os.path.exists(next_run_file):
+                try:
+                    with open(next_run_file, "r", encoding="utf-8") as f:
+                        data = json.load(f)
+                        next_time = datetime.strptime(data["next_run_time"], "%Y-%m-%d %H:%M:%S")
+                        if datetime.now() >= next_time:
+                            should_run = True
+                except Exception:
+                    should_run = True
+            else:
+                should_run = True
+
+            if should_run:
+                run_script("news.py")
+                run_script("news_brain.py")
+                log_info("✅ News Pipeline Complete. Waiting for next window...")
+        except Exception as e:
+            log_error("news_loop crashed", exc_info=True)
+            send_error_alert(f"news_loop error: {e}")
+
         time.sleep(60)
 
 def build_zones():
@@ -128,7 +143,7 @@ Generate highly precise trading zones for downstream Python Execution Streams to
         if has_data:
             prompt += sym_prompt
     
-    # ── 4. สั่งจัดหน้าตาผลลัพธ์ JSON สุดท้าย (Strict Enum Code for Python Parsing) ──
+    # ── 4. สั่งจัดหน้าตาผลลัพธ์ JSON สุดท้าย ──
     prompt += """
 ## KEY LEVEL DEFINITIONS
 Please classify "key_level_type" as one of the following:
@@ -168,8 +183,11 @@ Do NOT use freestyle English inside `pa_trigger`. You MUST use one of the ENUMS 
 }
 """
     prompt_file = os.path.join(BASE_DIR, "brain", "tmp_zone_prompt.txt")
-    with open(prompt_file, "w", encoding="utf-8") as f:
+    # Atomic write ป้องกัน stream_executor อ่านไฟล์แหว่ง
+    tmp_prompt = prompt_file + ".tmp"
+    with open(tmp_prompt, "w", encoding="utf-8") as f:
         f.write(prompt)
+    os.replace(tmp_prompt, prompt_file)
         
     GEMINI_CLI = os.path.join(os.path.expandvars("%APPDATA%"), "npm", "gemini.cmd")
     cmd = ["cmd.exe", "/c", GEMINI_CLI]
@@ -201,20 +219,27 @@ Do NOT use freestyle English inside `pa_trigger`. You MUST use one of the ENUMS 
                 
         if parsed:
             output_file = os.path.join(BASE_DIR, "brain", "trading_zones.json")
-            with open(output_file, "w", encoding="utf-8") as f:
-                json.dump(parsed, f, indent=2, ensure_ascii=False)
-            print(f"[{datetime.now().strftime('%H:%M:%S')}] ✅ [Zones] ฐานทัพ Zone ถูกอัปเดตอย่างสมบูรณ์! (trading_zones.json)")
+            # Atomic write ป้องกัน stream_executor อ่านไฟล์แหว่ง
+            atomic_write_json(output_file, parsed)
+            log_info("✅ [Zones] trading_zones.json updated successfully")
         else:
-            print(f"[{datetime.now().strftime('%H:%M:%S')}] ❌ Zone JSON parsing failed.")
-            print(raw[:1000])
+            log_error(f"Zone JSON parsing failed. Raw output: {raw[:500]}")
     except Exception as e:
-         print(f"❌ Zone Builder crashed/timeout: {e}")
+        log_error(f"Zone Builder crashed/timeout: {e}", exc_info=True)
+        send_error_alert(f"build_zones() crashed: {e}")
 
 def zone_loop():
     """ยิงโครงสร้างไปหาตีกรอบ Zone ใหม่ทันทีตอนเริ่ม แล้ววนทุก 10 นาที"""
     while True:
-        build_zones()
-        print(f"[{datetime.now().strftime('%H:%M:%S')}] ⏳ Zone Builder Sleeping for 10 mins...")
+        try:
+            if not is_global_halt():
+                build_zones()
+            else:
+                log_info("⏸️ Zone Loop paused (GLOBAL HALT active)")
+        except Exception as e:
+            log_error("zone_loop crashed", exc_info=True)
+            send_error_alert(f"zone_loop error: {e}")
+        log_info("⏳ Zone Builder Sleeping for 10 mins...")
         time.sleep(600)
 
 def telegram_loop():
@@ -222,30 +247,73 @@ def telegram_loop():
     try:
         from notifier import send_hourly_summary
     except ImportError:
-        print("❌ Notifier module not found")
+        log_error("Notifier module not found")
         return
-        
+
     import MetaTrader5 as mt5
     while True:
-        if mt5.initialize():
-            send_hourly_summary()
-        print(f"[{datetime.now().strftime('%H:%M:%S')}] 📡 Telegram Hourly Summary sent. Sleeping for 1 hour...")
+        try:
+            if mt5.initialize():
+                send_hourly_summary()
+            log_info("📡 Telegram Hourly Summary sent.")
+        except Exception as e:
+            log_error("telegram_loop crashed", exc_info=True)
         time.sleep(3600)
+
+
+# ====================================================
+# WATCHDOG: ตรวจสุขภาพของ Data Feed จาก MT5
+# ====================================================
+def watchdog_loop():
+    """
+    ตรวจ os.path.getmtime() ของ CSV ล่าสุดทุก 5 วินาที
+    ถ้าไฟล์เก่าเกิน 35 นาที → ตั้ง GLOBAL HALT ป้องกันออเดอร์ใหม่
+    ถ้าไฟล์กลับมาอัปเดต → ยกเลิก Halt อัตโนมัติ
+    """
+    STALE_THRESHOLD = 35 * 60  # 35 นาที
+    tech_dir = os.path.join(BASE_DIR, "tech")
+
+    while True:
+        try:
+            csv_files = [
+                os.path.join(tech_dir, f)
+                for f in os.listdir(tech_dir)
+                if f.endswith("_tech.csv")
+            ] if os.path.isdir(tech_dir) else []
+
+            if csv_files:
+                latest_mtime = max(os.path.getmtime(f) for f in csv_files)
+                age_seconds = time.time() - latest_mtime
+
+                if age_seconds > STALE_THRESHOLD:
+                    if not is_global_halt():
+                        msg = f"MT5 data stale ({int(age_seconds/60)} mins). Halting new entries."
+                        set_global_halt(True, msg)
+                        send_error_alert(f"⚠️ {msg}")
+                else:
+                    if is_global_halt():
+                        set_global_halt(False, "MT5 data feed restored")
+        except Exception as e:
+            log_error(f"watchdog_loop error: {e}", exc_info=True)
+
+        time.sleep(5)
 
 if __name__ == "__main__":
     t1 = threading.Thread(target=tech_loop, daemon=True)
     t2 = threading.Thread(target=news_loop, daemon=True)
     t3 = threading.Thread(target=zone_loop, daemon=True)
     t4 = threading.Thread(target=telegram_loop, daemon=True)
-    
+    t5 = threading.Thread(target=watchdog_loop, daemon=True)  # Watchdog
+
     t1.start()
     t2.start()
     t3.start()
     t4.start()
-    
-    print("🕸️ Master Control Loop Orchestrator Online. Press Ctrl+C to stop.")
+    t5.start()
+
+    log_info("🕸️ Master Control Loop Orchestrator Online. Press Ctrl+C to stop.")
     try:
         while True:
             time.sleep(1)
     except KeyboardInterrupt:
-        print("🛑 Stopping Master Loop.")
+        log_info("🛑 Stopping Master Loop.")

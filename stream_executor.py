@@ -12,7 +12,41 @@ except ImportError:
     send_new_order_alert = None
     send_close_order_alert = None
 
+try:
+    from bot_utils import (
+        log_info, log_error,
+        safe_read_json, atomic_write_json,
+        is_global_halt, send_error_alert
+    )
+except ImportError:
+    # Fallback ถ้ารัน standalone
+    def log_info(m): print(m)
+    def log_error(m, **kw): print(f"[ERR] {m}")
+    def safe_read_json(p): 
+        import json; return json.load(open(p)) if os.path.exists(p) else None
+    def atomic_write_json(p, d, **kw):
+        import json
+        with open(p+".tmp","w") as f: json.dump(d,f)
+        os.replace(p+".tmp", p)
+    def is_global_halt(): return False
+    def send_error_alert(m): print(f"[ALERT] {m}")
+
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
+
+# ==========================================
+# ค่า MAX SPREAD Config (Phase 2) — หน่วยเป็น Price (ไม่ใช่ Pips)
+# ==========================================
+MAX_SPREAD_CONFIG = {
+    "EURUSD.sml": 0.00025,  # 2.5 pips
+    "GBPUSD.sml": 0.00030,  # 3.0 pips
+    "USDJPY.sml": 0.030,    # 3.0 pips (JPY scale)
+    "USDCAD":     0.00030,
+    "USDCHF":     0.00030,
+    "AUDUSD.sml": 0.00025,
+    "NZDUSD":     0.00030,
+    "XAUUSD.sml": 0.60,     # 60 cents
+    "US30":       5.0,      # 5 points
+}
 
 # ==========================================
 # 1. 📐 MATHEMATICAL PA ENGINE & VOLUME EXAMINER
@@ -243,9 +277,30 @@ def calculate_dynamic_lot(symbol, sl_price, entry_price, risk_percent=1.0):
     return lot_size
 
 def execute_market_order(symbol, order_type, sl_price, tp1_price, risk_percent=1.0, strategy="", magic=99999, details=None):
+    # ── GUARD 1: Global Halt (Watchdog) ──
+    if is_global_halt():
+        log_error(f"⛔ [HALT] Order blocked for {symbol}: Global Halt is active (MT5 data stale)")
+        return None
+
     tick = mt5.symbol_info_tick(symbol)
+    if not tick:
+        return None
+    
+    # ── GUARD 2: Dynamic Spread Filter ──
+    current_spread = tick.ask - tick.bid
+    max_allowed = MAX_SPREAD_CONFIG.get(symbol, 0.00035)
+    if current_spread > max_allowed:
+        log_info(f"⛔ [SPREAD] Trade skipped [{symbol}]: spread={current_spread:.5f} > max={max_allowed:.5f}")
+        return None
+
     entry_price = tick.ask if order_type == mt5.ORDER_TYPE_BUY else tick.bid
     lot_size = calculate_dynamic_lot(symbol, sl_price, entry_price, risk_percent)
+    
+    # ── GUARD 3: Spread-Adjusted SL (ป้องกัน SL โดนกินทันทีตอน Spread กว้าง) ──
+    if order_type == mt5.ORDER_TYPE_BUY:
+        adj_sl = round(sl_price - current_spread, 5)
+    else:
+        adj_sl = round(sl_price + current_spread, 5)
     
     request = {
         "action": mt5.TRADE_ACTION_DEAL,
@@ -253,7 +308,7 @@ def execute_market_order(symbol, order_type, sl_price, tp1_price, risk_percent=1
         "volume": lot_size,
         "type": order_type,
         "price": entry_price,
-        "sl": sl_price,
+        "sl": adj_sl,
         "tp": tp1_price,
         "deviation": 10,
         "magic": magic,
@@ -270,7 +325,7 @@ def execute_market_order(symbol, order_type, sl_price, tp1_price, risk_percent=1
         result = mt5.order_send(request)
         
     if result.retcode != mt5.TRADE_RETCODE_DONE:
-        print(f"\u274c Order Failed [{symbol}]: {result.comment}")
+        log_error(f"Order Failed [{symbol}]: {result.comment}")
     else:
         direction = "BUY" if order_type == mt5.ORDER_TYPE_BUY else "SELL"
         print(f"\U0001f3af EXEC_HIT! {direction} {symbol} ({strategy}) | Lot:{lot_size} | Entry:{entry_price:.5f} | SL:{sl_price:.5f}")
@@ -539,12 +594,31 @@ def main():
             time.sleep(2)
             continue
             
-        # ── B. เช็คปุ่ม News Emergency ──
-        news_env = blueprint.get("news_environment", {})
-        if news_env.get("fundamental_bias") == "RISK_OFF" and "FREEZE" in news_env.get("trade_allowance", ""):
-            print(f"[{datetime.now().strftime('%H:%M:%S')}] \U0001f6a8 NEWS FREEZE! New entries halted.")
+        # ── B. เช็ค Global Halt (Watchdog: MT5 Data Stale) ──
+        if is_global_halt():
+            log_info("⏸️ [MAIN LOOP] Global Halt active — skipping entry scan")
             time.sleep(5)
             continue
+
+        # ── C. เช็คปุ่ม News Emergency (AI-driven FREEZE) ──
+        news_env = blueprint.get("news_environment", {})
+        if news_env.get("fundamental_bias") == "RISK_OFF" and "FREEZE" in news_env.get("trade_allowance", ""):
+            log_info(f"🚨 NEWS FREEZE! New entries halted.")
+            time.sleep(5)
+            continue
+
+        # ── D. Pre-News Blackout (±15 min around High-Impact news) ──
+        try:
+            from news_brain import check_news_blackout_window
+            cal_file = os.path.join(BASE_DIR, "news", "ForexFactory.md")
+            if os.path.exists(cal_file):
+                with open(cal_file, "r", encoding="utf-8") as _f:
+                    cal_text = _f.read()
+                if check_news_blackout_window(cal_text, minutes_before=15, minutes_after=15):
+                    time.sleep(30)
+                    continue
+        except Exception as _e:
+            log_error(f"Blackout check failed: {_e}")
             
         zones = blueprint.get("zones", {})
         
