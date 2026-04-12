@@ -7,10 +7,15 @@ from datetime import datetime
 import MetaTrader5 as mt5
 
 try:
-    from notifier import send_new_order_alert, send_close_order_alert
+    from notifier import (
+        send_new_order_alert, send_close_order_alert,
+        send_partial_close_alert, send_error_alert as _notifier_error_alert
+    )
 except ImportError:
     send_new_order_alert = None
     send_close_order_alert = None
+    send_partial_close_alert = None
+    _notifier_error_alert = None
 
 try:
     from bot_utils import (
@@ -458,9 +463,16 @@ def execute_market_order(symbol, order_type, sl_price, tp1_price, risk_percent=1
         print(f"\U0001f3af EXEC_HIT! {direction} {symbol} ({strategy}) | Lot:{lot_size} | Entry:{entry_price:.5f} | SL:{adj_sl:.5f}")
         
         ticket = result.order
-        if details:
-            phase_tracker[f"{ticket}_meta"] = details
-            save_phase_state(phase_tracker)
+        if details is None: details = {}
+        
+        # แนบข้อมูลสำหรับ Telegram และ Trade Journal
+        details["sl_price"] = adj_sl
+        details["tp_price"] = tp1_price
+        acc = mt5.account_info()
+        details["risk_money"] = acc.equity * (risk_percent / 100.0) if acc else 0
+        
+        phase_tracker[f"{ticket}_meta"] = details
+        save_phase_state(phase_tracker)
         
         # ✅ บันทึกเวลาล่าสุดเพื่อ Cooldown Guard (ป้องกันยิงซ้ำรัวๆ)
         _last_order_time[cooldown_key] = time.time()
@@ -575,7 +587,15 @@ def manage_open_positions():
                         close_request["type_filling"] = mt5.ORDER_FILLING_RETURN
                         close_res = mt5.order_send(close_request)
                     
-                # 2. ขยับ SL → Break-Even (Entry Price)
+                    if close_res.retcode == mt5.TRADE_RETCODE_DONE:
+                        # 📲 Telegram: แจ้งเตือน Partial Close
+                        partial_profit = close_vol * abs(current_price - entry_price) * (1 if is_buy else -1)
+                        step_desc = f"✂️ ตัดกำไร {int(close_ratio*100)}% เข้ากระเป๋าแล้ว! → ย่ายไม้เหลือเข้า Trailing Stop (Break-Even)"
+                        if send_partial_close_alert:
+                            import threading
+                            threading.Thread(target=send_partial_close_alert, args=(ticket, symbol, partial_profit, step_desc), daemon=True).start()
+
+                # 2. ขยัป SL → Break-Even (Entry Price)
                 be_sl = entry_price
                 modify_request = {
                     "action": mt5.TRADE_ACTION_SLTP,
@@ -651,8 +671,8 @@ def is_trading_hours(symbol):
     if server_time.weekday() == 0 and server_time.hour < 1: return False
     return True
 
-def log_trade_journal(ticket, symbol, profit_money, term_name, meta=None):
-    # Journal logging logic
+def log_trade_journal(ticket, symbol, profit_money, term_name, meta=None, open_time=None):
+    """บันทึก Trade Journal พร้อมรายละเอียดครบ เพื่อใช้ในการปรับปรุงกลยุทธ์"""
     journal_file = os.path.join(BASE_DIR, "port", "trade_journal.json")
     if meta is None: meta = {}
     try:
@@ -660,22 +680,50 @@ def log_trade_journal(ticket, symbol, profit_money, term_name, meta=None):
         if os.path.exists(journal_file):
             with open(journal_file, "r") as f:
                 data = json.load(f)
-        
+
+        close_time = datetime.now()
+        # คำนวณ hold duration
+        hold_duration_str = "N/A"
+        if open_time:
+            try:
+                open_dt = datetime.fromtimestamp(open_time)
+                delta = close_time - open_dt
+                total_mins = int(delta.total_seconds() // 60)
+                h, m = divmod(total_mins, 60)
+                hold_duration_str = f"{h}ชม. {m}นาที" if h > 0 else f"{m} นาที"
+            except: pass
+
+        # ตัดสินใจว่าไม้นี้ชน TP, SL, หรือ Trailing
+        if profit_money > 0:
+            close_reason = "Hit TP / Trailing Stop (Win)"
+        elif profit_money < 0:
+            close_reason = "Hit Stop Loss (Loss)"
+        else:
+            close_reason = "Break Even"
+
         entry = {
-            "ticket": ticket,
-            "symbol": symbol,
-            "profit": profit_money,
-            "style": term_name,
-            "key_level": meta.get("key_level", "N/A"),
-            "news_context": meta.get("news_trend", "N/A"),
-            "trigger": meta.get("trigger", "N/A"),
-            "time_closed": datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+            "ticket":           ticket,
+            "symbol":           symbol,
+            "profit":           profit_money,
+            "style":            term_name,
+            "strategy":         meta.get("strategy", "SMC_AI"),
+            "trigger":          meta.get("trigger", "N/A"),
+            "reason":           meta.get("reason", "N/A"),
+            "key_level":        meta.get("key_level", "N/A"),
+            "news_context":     meta.get("news_trend", "N/A"),
+            "sl_price":         meta.get("sl_price", "N/A"),
+            "tp_price":         meta.get("tp_price", "N/A"),
+            "risk_money":       meta.get("risk_money", "N/A"),
+            "close_reason":     close_reason,
+            "hold_duration":    hold_duration_str,
+            "time_closed":      close_time.strftime("%Y-%m-%d %H:%M:%S")
         }
         data.append(entry)
         os.makedirs(os.path.dirname(journal_file), exist_ok=True)
         with open(journal_file, "w") as f:
-            json.dump(data[-1000:], f, indent=2)
-    except: pass
+            json.dump(data[-1000:], f, indent=2, ensure_ascii=False)
+    except Exception as e:
+        log_error(f"Journal write error: {e}")
 
 def get_zones():
     global last_warning_mins
@@ -693,11 +741,36 @@ def get_zones():
 
 _pullback_last_candle_time = {}
 
-def check_ema_pullback_all_symbols():
+def check_fibo_confluence(rates, current_price, trend_dir, lookback=50):
+    if len(rates) < lookback:
+        return False
+    recent_rates = rates[-lookback:]
+    highs = [r['high'] for r in recent_rates]
+    lows = [r['low'] for r in recent_rates]
+    swing_high = max(highs)
+    swing_low = min(lows)
+    rng = swing_high - swing_low
+    if rng <= 0: return False
+    
+    if trend_dir == 'UPTREND':
+        ratio = (swing_high - current_price) / rng
+    else:
+        ratio = (current_price - swing_low) / rng
+        
+    fibo_levels = [0.236, 0.382, 0.500, 0.618, 0.786]
+    for fib in fibo_levels:
+        if abs(ratio - fib) <= 0.05:
+            return True
+    return False
+
+def check_ema_pullback_all_symbols(blueprint=None):
     """
     Parallel Strategy 2: EMA Pullback
-    ยิงออเดอร์อิสระโดยไม่ต้องรอเขตโซน SMC (เพื่อรักษารอบจำนวนไม้ 2-3 ไม้ต่อวัน)
+    ยิงออเดอร์อิสระโดยไม่ต้องรอเขตโซน SMC เสมอไป แต่อิงน้ำหนัก (Confluence) ร่วมด้วย
     """
+    if blueprint is None: blueprint = {}
+    zones = blueprint.get("zones", {})
+
     pullback_config = {
         "sniper":      {"trend_tf": mt5.TIMEFRAME_M30, "entry_tf": mt5.TIMEFRAME_M5},
         "short_term":  {"trend_tf": mt5.TIMEFRAME_H1,  "entry_tf": mt5.TIMEFRAME_M15},
@@ -724,7 +797,7 @@ def check_ema_pullback_all_symbols():
             if not is_strong or ema20 is None or ema50 is None: continue
             
             # 3. ตรวจสอบแท่งเทียนใน Entry Timeframe
-            rates = mt5.copy_rates_from_pos(symbol, conf["entry_tf"], 0, 10)
+            rates = mt5.copy_rates_from_pos(symbol, conf["entry_tf"], 0, 50)
             if rates is None or len(rates) < 5: continue
             
             curr_candle_time = rates[-1]['time']
@@ -737,6 +810,34 @@ def check_ema_pullback_all_symbols():
             # ระยะความแม่นยำในการแตะเส้น EMA (Tolerance = 30% ของ ATR)
             tolerance = atr * 0.3
             
+            # Factor A: Key Level Confluence
+            has_keylevel = False
+            plan = zones.get(symbol, {}).get(style_name, {})
+            support = plan.get("support", [])
+            resistance = plan.get("resistance", [])
+            sup_low = min(support) if support else 0
+            sup_high = max(support) if support else 0
+            res_low = min(resistance) if resistance else 0
+            res_high = max(resistance) if resistance else 0
+            
+            if trend_dir == 'UPTREND' and support:
+                if c1['low'] <= (sup_high + atr) and c1['close'] >= (sup_low - atr):
+                    has_keylevel = True
+            elif trend_dir == 'DOWNTREND' and resistance:
+                if c1['high'] >= (res_low - atr) and c1['close'] <= (res_high + atr):
+                    has_keylevel = True
+
+            # Factor B: Fibo Confluence
+            has_fibo = check_fibo_confluence(rates, c1['close'], trend_dir, lookback=50)
+            
+            # Factor C: Momentum Surge
+            avg_vol = get_average_volume(rates, 10)
+            c1_vol = c1['tick_volume']
+            is_vol_surge = (c1_vol >= avg_vol * 1.2) if avg_vol > 0 else False
+            c1_body = abs(c1['open'] - c1['close'])
+            is_impulsive = (c1_body >= atr * 0.8)
+            has_momentum = is_vol_surge or is_impulsive
+
             # ตรวจสอบการย่อตัวเข้าหาเส้น EMA
             if trend_dir == 'UPTREND':
                 # ย่อลงมาแตะหรือต่ำกว่า EMA20 แต่ไม่ควรหลุด EMA50 ไกลเกินไป
@@ -748,18 +849,69 @@ def check_ema_pullback_all_symbols():
                     if pa_hit:
                         _pullback_last_candle_time[cache_key] = curr_candle_time
                         
-                        # SL ไว้ใต้ EMA50 หรือจุดต่ำสุดของแท่ง ป้องกันการตบกลับ
-                        sl = ema50 - (atr * 0.5)
-                        if sl >= tick.ask: sl = tick.ask - (atr * 1.0)
+                        is_type_a = has_momentum and (has_keylevel or has_fibo)
                         
-                        # TP 1.5x จากระยะ Risk (แบบตายตัวเพื่อเอา WinRate) 
+                        if is_type_a:
+                            sl = round(c1['low'] - (atr * 0.2), 5)
+                            if sl >= tick.ask: sl = tick.ask - (atr * 0.5)
+                            trade_type = "TYPE A [TIGHT SL]"
+                        else:
+                            sl = ema50 - (atr * 0.5)
+                            if sl >= tick.ask: sl = tick.ask - (atr * 1.0)
+                            trade_type = "TYPE B [STD SL]"
+                        
                         tp = tick.ask + abs(tick.ask - sl) * 1.5
-                        
                         risk = STYLE_RISK_CONFIG.get(style_name, 1.0)
                         magic = TERM_MAGIC.get(style_name, 99901)
-                        details = {"style": style_name, "trigger": f"EMA_Pullback_{pa_hit}"}
+                        # Confidence Score (EMA Pullback)
+                        pb_score = 50  # base: PA + EMA touch
+                        if has_momentum: pb_score += 15
+                        if has_keylevel: pb_score += 20
+                        if has_fibo:     pb_score += 15
+                        pb_score = min(pb_score, 100)
                         
-                        print(f"🌟 [EMA Pullback] {symbol} {style_name} | {pa_hit} @ UPTREND EMA20")
+                        # Fibo ratio display
+                        fibo_hit_str = "N/A"
+                        try:
+                            _rc50 = rates[-50:]
+                            _h50 = max(r['high'] for r in _rc50)
+                            _l50 = min(r['low'] for r in _rc50)
+                            _rng = _h50 - _l50
+                            if _rng > 0:
+                                _ratio = (_h50 - c1['close']) / _rng
+                                for _f in [0.236, 0.382, 0.500, 0.618, 0.786]:
+                                    if abs(_ratio - _f) <= 0.05:
+                                        fibo_hit_str = f"{_f:.3f}"
+                                        break
+                        except: pass
+
+                        reason_parts = [trade_type]
+                        if has_momentum: reason_parts.append("Momentum Surge")
+                        if has_keylevel: reason_parts.append("KeyLevel")
+                        if has_fibo: reason_parts.append("Fibo")
+                        full_reason = " + ".join(reason_parts)
+                        
+                        details = {
+                            "style": style_name,
+                            "trigger": f"EMA_Pullback_{pa_hit}",
+                            "reason": full_reason,
+                            "trade_grade": trade_type,
+                            "confidence": pb_score,
+                            "ema20": round(ema20, 5),
+                            "ema50": round(ema50, 5),
+                            "rsi": 0,
+                            "atr": round(atr, 6),
+                            "vol_ratio": round(c1['tick_volume'] / (avg_vol or 1), 2),
+                            "fibo_level": fibo_hit_str,
+                            "key_level": "EMA Pullback Zone" if not has_keylevel else plan.get("key_level_type", "AI Zone"),
+                            "news_trend": "N/A",
+                            "trade_allowance": "N/A",
+                            "trend": trend_dir,
+                            "zone_tf": "UPTREND",
+                            "entry_tf": "EMA20",
+                        }
+                        
+                        print(f"🌟 [EMA Pullback {trade_type}] {symbol} {style_name} | {pa_hit} @ UPTREND EMA20")
                         execute_market_order(symbol, mt5.ORDER_TYPE_BUY, sl, tp, risk, "EMA_Pullback", magic, details)
                         
             elif trend_dir == 'DOWNTREND':
@@ -772,16 +924,69 @@ def check_ema_pullback_all_symbols():
                     if pa_hit:
                         _pullback_last_candle_time[cache_key] = curr_candle_time
                         
-                        sl = ema50 + (atr * 0.5)
-                        if sl <= tick.bid: sl = tick.bid + (atr * 1.0)
+                        is_type_a = has_momentum and (has_keylevel or has_fibo)
+                        
+                        if is_type_a:
+                            sl = round(c1['high'] + (atr * 0.2), 5)
+                            if sl <= tick.bid: sl = tick.bid + (atr * 0.5)
+                            trade_type = "TYPE A [TIGHT SL]"
+                        else:
+                            sl = ema50 + (atr * 0.5)
+                            if sl <= tick.bid: sl = tick.bid + (atr * 1.0)
+                            trade_type = "TYPE B [STD SL]"
                         
                         tp = tick.bid - abs(tick.bid - sl) * 1.5
-                        
                         risk = STYLE_RISK_CONFIG.get(style_name, 1.0)
                         magic = TERM_MAGIC.get(style_name, 99901)
-                        details = {"style": style_name, "trigger": f"EMA_Pullback_{pa_hit}"}
+                        # Confidence Score (EMA Pullback)
+                        pb_score = 50  # base: PA + EMA touch
+                        if has_momentum: pb_score += 15
+                        if has_keylevel: pb_score += 20
+                        if has_fibo:     pb_score += 15
+                        pb_score = min(pb_score, 100)
                         
-                        print(f"🌟 [EMA Pullback] {symbol} {style_name} | {pa_hit} @ DOWNTREND EMA20")
+                        # Fibo ratio display
+                        fibo_hit_str = "N/A"
+                        try:
+                            _rc50 = rates[-50:]
+                            _h50 = max(r['high'] for r in _rc50)
+                            _l50 = min(r['low'] for r in _rc50)
+                            _rng = _h50 - _l50
+                            if _rng > 0:
+                                _ratio = (c1['close'] - _l50) / _rng
+                                for _f in [0.236, 0.382, 0.500, 0.618, 0.786]:
+                                    if abs(_ratio - _f) <= 0.05:
+                                        fibo_hit_str = f"{_f:.3f}"
+                                        break
+                        except: pass
+
+                        reason_parts = [trade_type]
+                        if has_momentum: reason_parts.append("Momentum")
+                        if has_keylevel: reason_parts.append("KeyLevel")
+                        if has_fibo: reason_parts.append("Fibo")
+                        full_reason = " + ".join(reason_parts)
+                        
+                        details = {
+                            "style": style_name,
+                            "trigger": f"EMA_Pullback_{pa_hit}",
+                            "reason": full_reason,
+                            "trade_grade": trade_type,
+                            "confidence": pb_score,
+                            "ema20": round(ema20, 5),
+                            "ema50": round(ema50, 5),
+                            "rsi": 0,
+                            "atr": round(atr, 6),
+                            "vol_ratio": round(c1['tick_volume'] / (avg_vol or 1), 2),
+                            "fibo_level": fibo_hit_str,
+                            "key_level": "EMA Pullback Zone" if not has_keylevel else plan.get("key_level_type", "AI Zone"),
+                            "news_trend": "N/A",
+                            "trade_allowance": "N/A",
+                            "trend": trend_dir,
+                            "zone_tf": "DOWNTREND",
+                            "entry_tf": "EMA20",
+                        }
+                        
+                        print(f"🌟 [EMA Pullback {trade_type}] {symbol} {style_name} | {pa_hit} @ DOWNTREND EMA20")
                         execute_market_order(symbol, mt5.ORDER_TYPE_SELL, sl, tp, risk, "EMA_Pullback", magic, details)
 
 def main():
@@ -805,16 +1010,42 @@ def main():
             closed_tickets = known_tickets - current_active_tickets
             for tic in closed_tickets:
                 deals = mt5.history_deals_get(position=tic)
-                if deals and send_close_order_alert:
+                if deals:
                     profit = sum(d.profit for d in deals)
                     sym = deals[0].symbol
                     magic = deals[0].magic
+                    open_time = deals[0].time  # เวลาเปิดไม้ (Unix Timestamp)
                     term_name = next((k for k, v in TERM_MAGIC.items() if v == magic), "Unknown")
                     meta = phase_tracker.get(f"{tic}_meta", {})
-                    log_trade_journal(tic, sym, profit, term_name, meta)
-                    
-                    import threading
-                    threading.Thread(target=send_close_order_alert, args=(tic, sym, profit), daemon=True).start()
+
+                    # คำนวณ Hold Duration
+                    close_time = datetime.now()
+                    hold_duration_str = "N/A"
+                    try:
+                        open_dt = datetime.fromtimestamp(open_time)
+                        delta = close_time - open_dt
+                        total_mins = int(delta.total_seconds() // 60)
+                        h, m = divmod(total_mins, 60)
+                        hold_duration_str = f"{h}ชม. {m}นาที" if h > 0 else f"{m} นาที"
+                    except: pass
+
+                    # ตัดสินใจเหตุผลการปิด
+                    if profit > 0:
+                        close_reason = "Hit TP / Trailing Stop (Win)"
+                    elif profit < 0:
+                        close_reason = "Hit Stop Loss (Loss)"
+                    else:
+                        close_reason = "Break Even"
+
+                    log_trade_journal(tic, sym, profit, term_name, meta, open_time)
+
+                    if send_close_order_alert:
+                        import threading
+                        threading.Thread(
+                            target=send_close_order_alert,
+                            args=(tic, sym, profit, close_reason, hold_duration_str),
+                            daemon=True
+                        ).start()
         known_tickets = current_active_tickets
         
         blueprint = get_zones()
@@ -825,19 +1056,25 @@ def main():
         # ── B. เช็ค Global Halt (Watchdog: MT5 Data Stale) ──
         if is_global_halt():
             log_info("⏸️ [MAIN LOOP] Global Halt active — skipping entry scan")
+            if _notifier_error_alert:
+                import threading
+                threading.Thread(target=_notifier_error_alert, args=("SYSTEM HALT", "⏸️ ข้อมูล MT5 ไม่ฝัก — บอทหยุดการเทรดชั่วคราว!"), daemon=True).start()
             time.sleep(5)
             continue
 
         # ── B2. เช็ค Daily Loss Limit ──
         if is_daily_loss_exceeded():
             log_info("🚫 [DAILY LOSS] Limit exceeded — No new entries today")
+            if _notifier_error_alert:
+                import threading
+                threading.Thread(target=_notifier_error_alert, args=("DAILY LOSS LIMIT", "🚫 ขาดทุนทะลุเพดานวันนี้—บอทหยุดเทรดจนเสร็จวัน!"), daemon=True).start()
             time.sleep(60)  # ตรวจซ้ำทุกนาที
             continue
 
         # ── C. Parallel Engine (EMA Pullback) ──
         # ทำงานอิสระโดยไม่สนใจว่าจะมี Zone จาก AI หรือไม่
         try:
-            check_ema_pullback_all_symbols()
+            check_ema_pullback_all_symbols(blueprint)
         except Exception as e:
             log_error(f"EMA Pullback check error: {e}", exc_info=True)
 
@@ -915,6 +1152,26 @@ def main():
                 # ── D. Context-Aware SL ──
                 atr      = get_latest_atr(symbol, base_tf)
                 context, is_strong, _e20, _e50 = get_market_context(symbol, base_tf)
+
+                # ── Snapshot: Indicator values for Telegram ──
+                try:
+                    import pandas as _pd_ind
+                    tf_map_ind = {mt5.TIMEFRAME_M5: "M5", mt5.TIMEFRAME_M15: "M15", mt5.TIMEFRAME_H1: "H1", mt5.TIMEFRAME_H4: "H4"}
+                    ind_str = tf_map_ind.get(base_tf, "M15")
+                    ind_file_snap = os.path.join(BASE_DIR, "indicator", f"{symbol}_{ind_str}_indicator.csv")
+                    _df_snap = _pd_ind.read_csv(ind_file_snap).dropna().iloc[-1] if os.path.exists(ind_file_snap) else None
+                    snap_ema20 = float(_df_snap.get('EMA_20', 0)) if _df_snap is not None else 0
+                    snap_ema50 = float(_df_snap.get('EMA_50', 0)) if _df_snap is not None else 0
+                    snap_rsi   = float(_df_snap.get('RSI_14', 0)) if _df_snap is not None else 0
+                    snap_atr   = float(atr) if atr else 0
+                except:
+                    snap_ema20 = snap_ema50 = snap_rsi = snap_atr = 0
+                
+                # ── Confidence Score (SMC) ──
+                conf_score = 50  # base: PA + Zone
+                if has_vol_conf: conf_score += 15
+                if is_strong:    conf_score += 10
+                conf_score = min(conf_score, 100)
                 
                 if is_strong:  # Trending Market: SL แคบ = Local Swing ล่าสุด
                     swing_low  = get_local_swing_low(rates, lookback=5)
@@ -1007,11 +1264,20 @@ def main():
                         "style": term_name.upper(),
                         "trend": context,
                         "news_trend": news_env.get("fundamental_bias", "N/A"),
+                        "trade_allowance": news_env.get("trade_allowance", "N/A"),
                         "zone_tf": base_tf_str,
                         "key_level": plan.get("key_level_type", "S/R Zone"),
                         "entry_tf": trigger_tf_str,
                         "trigger": strategy_matched,
-                        "risk": f"{sl_mode.upper()} Trailing"
+                        "risk": f"{sl_mode.upper()} Trailing",
+                        "trade_grade": "SMC",
+                        "confidence": conf_score,
+                        "ema20": round(snap_ema20, 5),
+                        "ema50": round(snap_ema50, 5),
+                        "rsi": round(snap_rsi, 1),
+                        "atr": round(snap_atr, 6),
+                        "vol_ratio": round(vol_ratio, 2),
+                        "fibo_level": "N/A",
                     }
                     style_risk = STYLE_RISK_CONFIG.get(term_name, 1.0)
                     execute_market_order(symbol, mt5.ORDER_TYPE_BUY, buy_sl, buy_tp1, risk_percent=style_risk, strategy=f"{term_name}_{tag}", magic=term_magic, details=details)
@@ -1060,11 +1326,20 @@ def main():
                         "style": term_name.upper(),
                         "trend": context,
                         "news_trend": news_env.get("fundamental_bias", "N/A"),
+                        "trade_allowance": news_env.get("trade_allowance", "N/A"),
                         "zone_tf": base_tf_str,
                         "key_level": plan.get("key_level_type", "S/R Zone"),
                         "entry_tf": trigger_tf_str,
                         "trigger": strategy_matched,
-                        "risk": f"{sl_mode.upper()} Trailing"
+                        "risk": f"{sl_mode.upper()} Trailing",
+                        "trade_grade": "SMC",
+                        "confidence": conf_score,
+                        "ema20": round(snap_ema20, 5),
+                        "ema50": round(snap_ema50, 5),
+                        "rsi": round(snap_rsi, 1),
+                        "atr": round(snap_atr, 6),
+                        "vol_ratio": round(vol_ratio, 2),
+                        "fibo_level": "N/A",
                     }
                     style_risk = STYLE_RISK_CONFIG.get(term_name, 1.0)
                     execute_market_order(symbol, mt5.ORDER_TYPE_SELL, sell_sl, sell_tp1, risk_percent=style_risk, strategy=f"{term_name}_{tag}", magic=term_magic, details=details)
