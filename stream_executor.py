@@ -275,6 +275,11 @@ def execute_market_order(symbol, order_type, sl_price, tp1_price, risk_percent=1
         direction = "BUY" if order_type == mt5.ORDER_TYPE_BUY else "SELL"
         print(f"\U0001f3af EXEC_HIT! {direction} {symbol} ({strategy}) | Lot:{lot_size} | Entry:{entry_price:.5f} | SL:{sl_price:.5f}")
         
+        ticket = result.order
+        if details:
+            phase_tracker[f"{ticket}_meta"] = details
+            save_phase_state(phase_tracker)
+            
         # ยิงแจ้งเตือนเข้า Telegram
         if send_new_order_alert:
             # ใช้ thread ยิงเพื่อไม่ให้ถ่วงกระบวนการเทรด
@@ -435,6 +440,7 @@ def manage_open_positions():
     for k in stale_keys:
         phase_tracker.pop(k, None)
         phase_tracker.pop(f"{k}_risk", None)
+        phase_tracker.pop(f"{k}_meta", None)
         changed = True
     if changed:
         save_phase_state(phase_tracker)
@@ -455,21 +461,27 @@ def is_trading_hours(symbol):
     if server_time.weekday() == 0 and server_time.hour < 1: return False
     return True
 
-def log_trade_journal(ticket, symbol, profit_money, term_name):
+def log_trade_journal(ticket, symbol, profit_money, term_name, meta=None):
     # Journal logging logic
     journal_file = os.path.join(BASE_DIR, "port", "trade_journal.json")
+    if meta is None: meta = {}
     try:
         data = []
         if os.path.exists(journal_file):
             with open(journal_file, "r") as f:
                 data = json.load(f)
-        data.append({
+        
+        entry = {
             "ticket": ticket,
             "symbol": symbol,
             "profit": profit_money,
             "style": term_name,
-            "time": datetime.now().strftime("%Y-%m-%d %H:%M:%S")
-        })
+            "key_level": meta.get("key_level", "N/A"),
+            "news_context": meta.get("news_trend", "N/A"),
+            "trigger": meta.get("trigger", "N/A"),
+            "time_closed": datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+        }
+        data.append(entry)
         os.makedirs(os.path.dirname(journal_file), exist_ok=True)
         with open(journal_file, "w") as f:
             json.dump(data[-1000:], f, indent=2)
@@ -497,6 +509,7 @@ def main():
         
     last_candle_open_time = {}
     known_tickets = set()
+    absorption_state = {} # format: { symbol_term: { direction: "BUY/SELL", time: timestamp } }
     term_dict = ["sniper", "short_term", "medium_term", "long_term"]
     tf_map_str = {"M1": mt5.TIMEFRAME_M1, "M5": mt5.TIMEFRAME_M5, "M15": mt5.TIMEFRAME_M15, "M30": mt5.TIMEFRAME_M30, "H1": mt5.TIMEFRAME_H1, "H4": mt5.TIMEFRAME_H4}
     
@@ -514,7 +527,8 @@ def main():
                     sym = deals[0].symbol
                     magic = deals[0].magic
                     term_name = next((k for k, v in TERM_MAGIC.items() if v == magic), "Unknown")
-                    log_trade_journal(tic, sym, profit, term_name)
+                    meta = phase_tracker.get(f"{tic}_meta", {})
+                    log_trade_journal(tic, sym, profit, term_name, meta)
                     
                     import threading
                     threading.Thread(target=send_close_order_alert, args=(tic, sym, profit), daemon=True).start()
@@ -590,16 +604,15 @@ def main():
                 if is_strong:  # Trending Market: SL แคบ = Local Swing ล่าสุด
                     swing_low  = get_local_swing_low(rates, lookback=5)
                     swing_high = get_local_swing_high(rates, lookback=5)
-                    atr_buffer = (atr * 0.3) if atr else (sup_high - sup_low)
                     sl_mode    = "Trend-Tight"
                 else:          # Ranging Market: SL กว้าง = Swing 10 แท่ง
                     swing_low  = get_swing_low(rates, lookback=10)
                     swing_high = get_swing_high(rates, lookback=10)
-                    atr_buffer = (atr * 0.5) if atr else (sup_high - sup_low)
                     sl_mode    = "Range-Wide"
                 
-                buy_sl  = round(swing_low  - atr_buffer, 5)
-                sell_sl = round(swing_high + atr_buffer, 5)
+                # Pure Structure SL - no artificial pips/points buffer
+                buy_sl  = round(swing_low, 5)
+                sell_sl = round(swing_high, 5)
                 
                 # ── E. คำนวณ TP1 (1:1 R/R) ──
                 buy_risk = abs(tick.ask - buy_sl)
@@ -612,7 +625,7 @@ def main():
                 
                 # Check Momentum Approach (Impulsive Move)
                 c1_body = abs(c1['open'] - c1['close'])
-                is_impulsive = bool(atr and (c1_body > atr * 1.0))
+                is_impulsive = bool(atr and (c1_body > atr * 1.5))
                 
                 # ข้อมูล Volume
                 avg_vol = get_average_volume(rates, 10)
@@ -621,6 +634,20 @@ def main():
                 has_vol_conf = (vol_ratio >= 1.2)
                 vol_str = f"Vol:{vol_ratio:.1f}x"
                 
+                # ตรวจสอบ Absorption State ก่อนตรวจสอบ PA รอบปกติ
+                waiting_abs = absorption_state.get(cache_key)
+                if waiting_abs:
+                    if waiting_abs["direction"] == "BUY" and c1['close'] > c1['open'] and has_vol_conf:
+                        trigger_buy, strategy_matched = True, "Volume Pressure Absorption"
+                        absorption_state.pop(cache_key, None)
+                    elif waiting_abs["direction"] == "SELL" and c1['close'] < c1['open'] and has_vol_conf:
+                        trigger_sell, strategy_matched = True, "Volume Pressure Absorption"
+                        absorption_state.pop(cache_key, None)
+                
+                # ล้างสถานะถ้าเวลาผ่านไปนานเกิน (เช่น 3 แท่งเทียน)
+                if waiting_abs and (curr_candle_time - waiting_abs["time"]) > (trigger_tf * 3):
+                    absorption_state.pop(cache_key, None)
+                    
                 # ── ฝั่ง BUY ──
                 hit_perfect = (c1['low'] <= sup_high and c1['close'] >= sup_low)
                 hit_sweep   = (plan.get("allow_fake_out") and c2['low'] < sup_low and c1['close'] > sup_low)
@@ -638,8 +665,9 @@ def main():
                         print(f"[{datetime.now().strftime('%H:%M:%S')}] \U0001f6d1 [SKIP BUY] {symbol} {strategy_matched} ล้มเหลวเพราะวอลลุ่มน้อยเกินไป ({vol_str})")
                         trigger_buy, strategy_matched = False, ""
                     elif trigger_buy and is_impulsive:
-                        print(f"[{datetime.now().strftime('%H:%M:%S')}] ⚡ [SKIP BUY] {symbol} Impulsive Approach (หลีกเลี่ยงการจับมีดร่วง)")
+                        print(f"[{datetime.now().strftime('%H:%M:%S')}] ⚡ [SKIP BUY] {symbol} Impulsive Approach - ตั้งสถานะรอ Volume Absorption!")
                         trigger_buy, strategy_matched = False, ""
+                        absorption_state[cache_key] = {"direction": "BUY", "time": curr_candle_time}
                     elif trigger_buy:
                         strategy_matched += f" ({vol_str})"
 
@@ -682,8 +710,9 @@ def main():
                         print(f"[{datetime.now().strftime('%H:%M:%S')}] \U0001f6d1 [SKIP SELL] {symbol} {strategy_matched} ล้มเหลวเพราะวอลลุ่มน้อยเกินไป ({vol_str})")
                         trigger_sell, strategy_matched = False, ""
                     elif trigger_sell and is_impulsive:
-                        print(f"[{datetime.now().strftime('%H:%M:%S')}] ⚡ [SKIP SELL] {symbol} Impulsive Approach (หลีกเลี่ยงสวนเทรนด์พุ่งจัด)")
+                        print(f"[{datetime.now().strftime('%H:%M:%S')}] ⚡ [SKIP SELL] {symbol} Impulsive Approach - ตั้งสถานะรอ Volume Absorption!")
                         trigger_sell, strategy_matched = False, ""
+                        absorption_state[cache_key] = {"direction": "SELL", "time": curr_candle_time}
                     elif trigger_sell:
                         strategy_matched += f" ({vol_str})"
 
