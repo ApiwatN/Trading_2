@@ -52,21 +52,37 @@ def find_fvg(df: pd.DataFrame) -> pd.DataFrame:
 
     results = []
     for i in df.index[bull_mask]:
+        fvg_top = float(l[i])
+        fvg_bottom = float(h.shift(2)[i])
+        
+        # 🛡️ Mitigation Check (ลบโซนถ้าโดนทะลุหรือถูกถมเต็มไปแล้ว)
+        future_lows = df.loc[i:]['low'].iloc[1:]
+        if not future_lows.empty and future_lows.min() <= fvg_bottom:
+            continue  # โดนแตะ/ถมแล้ว (Mitigated) -> ข้าม
+            
         results.append({
             'time':       i,
             'fvg_type':   'BULL',
-            'fvg_top':    float(l[i]),              # ด้านบนของช่อง
-            'fvg_bottom': float(h.shift(2)[i]),     # ด้านล่างของช่อง
-            'fvg_size':   float(l[i] - h.shift(2)[i]),
+            'fvg_top':    fvg_top,
+            'fvg_bottom': fvg_bottom,
+            'fvg_size':   float(fvg_top - fvg_bottom),
         })
         
     for i in df.index[bear_mask]:
+        fvg_top = float(l.shift(2)[i])
+        fvg_bottom = float(h[i])
+        
+        # 🛡️ Mitigation Check
+        future_highs = df.loc[i:]['high'].iloc[1:]
+        if not future_highs.empty and future_highs.max() >= fvg_top:
+            continue  # โดนแตะ/ถมแล้ว (Mitigated) -> ข้าม
+            
         results.append({
             'time':       i,
             'fvg_type':   'BEAR',
-            'fvg_top':    float(l.shift(2)[i]),
-            'fvg_bottom': float(h[i]),
-            'fvg_size':   float(l.shift(2)[i] - h[i]),
+            'fvg_top':    fvg_top,
+            'fvg_bottom': fvg_bottom,
+            'fvg_size':   float(fvg_top - fvg_bottom),
         })
 
     if not results:
@@ -168,6 +184,14 @@ def find_order_blocks(df: pd.DataFrame, bos_df: pd.DataFrame, fvg_df: pd.DataFra
         ob_high = float(ob_candle['high'])
         ob_low  = float(ob_candle['low'])
         ob_time = ob_candle.name
+
+        # 🛡️ Mitigation Check: โดนทดสอบไปแล้วหรือยัง? (ถ้าชนแล้วคือตาย ลบทิ้ง)
+        future_df = df.loc[ob_time:].iloc[1:]
+        if not future_df.empty:
+            if ob_type == 'BULL_OB' and future_df['low'].min() <= ob_high:
+                continue  # กราฟย่อลงมาแตะแนวรับ OB นี้ไปแล้ว -> ลบทิ้ง
+            elif ob_type == 'BEAR_OB' and future_df['high'].max() >= ob_low:
+                continue  # กราฟเด้งขึ้นไปแตะแนวต้าน OB นี้ไปแล้ว -> ลบทิ้ง
 
         # ตรวจว่ามี FVG ใน Window 5 แท่งหลัง OB หรือไม่ (OB+FVG คือ Institutional Grade)
         window_start = ob_time
