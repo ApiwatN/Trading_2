@@ -6,6 +6,8 @@ import os
 import json
 from datetime import datetime
 
+BASE_DIR = os.path.dirname(os.path.abspath(__file__))
+
 # ==========================================
 # 1. ตั้งค่าพื้นฐาน (Configurations)
 # ==========================================
@@ -349,7 +351,8 @@ def main():
 
             # ── คำนวณ SMC Zones เฉพาะ TF ที่คุ้มค่า SMC (M15 ขึ้นไป) ──
             if tf_name in SMC_TIMEFRAMES and len(df) >= 30:
-                compute_smc_zones(df, symbol, tf_name, os.path.join(BASE_DIR if 'BASE_DIR' in dir() else '.', "brain", "smc"))
+                smc_output_dir = os.path.join(BASE_DIR, "brain", "smc")
+                compute_smc_zones(df, symbol, tf_name, smc_output_dir)
                 
         print(f"✅ บันทึกล่าสุด: {symbol}")
     
