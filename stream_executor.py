@@ -49,6 +49,109 @@ MAX_SPREAD_CONFIG = {
 }
 
 # ==========================================
+# 💰 MONEY MANAGEMENT CONFIG
+# ==========================================
+
+# 1. Risk % ตาม Style (ไม่ใช่ 1% แบบ Fixed อีกต่อไป)
+STYLE_RISK_CONFIG = {
+    "sniper":      0.5,   # High-freq เข้าบ่อย → risk น้อยลง
+    "short_term":  1.0,   # Standard
+    "medium_term": 1.5,   # เข้าน้อย แต่ Setup ใหญ่ → risk มากขึ้นหน่อย
+    "long_term":   1.0,   # ใช้ SL ใหญ่มาก → lot เล็กอยู่แล้วโดย Lot Calc
+}
+
+# 2. Partial Close % ตาม Style (Dynamic Harvest)
+STYLE_PARTIAL_CLOSE = {
+    "sniper":      0.25,  # ออกแค่ 25% ตอน 1:1 → เก็บ Lot ไว้วิ่งต่อผ่าน TP2/TP3
+    "short_term":  0.50,  # ออก 50% ตอน 1:1 → Standard
+    "medium_term": 0.50,  # ออก 50% ตอน 1:1
+    "long_term":   0.33,  # ออกแค่ 33% ตอน 1:1 → เหลือ Lot เยอะยาวนาน
+}
+
+# 3. Max Daily Loss (% ของ Balance ณ เริ่มต้นวัน)
+MAX_DAILY_LOSS_PERCENT = 3.0   # ถ้าขาดทุน > 3% ของ Balance ในวันเดียว → หยุดเทรดทั้งวัน
+
+# 4. Correlation Groups (ไม่อนุญาตเปิดพร้อมกันใน Group เดียวกัน)
+CORRELATION_GROUPS = [
+    ["EURUSD.sml", "GBPUSD.sml", "AUDUSD.sml", "NZDUSD"],   # USD Weakness basket
+    ["USDCAD", "USDCHF", "USDJPY.sml"],                       # USD Strength basket
+    ["XAUUSD.sml"],                                            # Safe-haven เดี่ยว
+]
+MAX_CORRELATED_POSITIONS = 2  # เปิดพร้อมกันได้สูงสุด 2 คู่ใน Group เดียว
+
+# ==========================================
+# 🛡️ DAILY LOSS GUARD
+# ==========================================
+_daily_loss_cache = {"date": None, "start_balance": None}
+
+def is_daily_loss_exceeded() -> bool:
+    """
+    เช็คว่าการขาดทุนสะสมในวันนี้เกิน MAX_DAILY_LOSS_PERCENT % ของ Balance ตอนเช้าหรือไม่
+    Logic: ใช้ Closed P&L ของวันนี้จาก mt5.history_deals_get()
+    Returns: True = หุ้นไม่ได้อีกวันนี้
+    """
+    acc = mt5.account_info()
+    if not acc:
+        return False
+
+    today = datetime.now().date()
+
+    # เซ็ต Balance ตอนเช้าใหม่ถ้าวันใหม่
+    if _daily_loss_cache["date"] != today:
+        _daily_loss_cache["date"] = today
+        _daily_loss_cache["start_balance"] = acc.balance
+        log_info(f"🌅 New trading day: Start Balance = {acc.balance:.2f}")
+
+    start_balance = _daily_loss_cache["start_balance"]
+    if not start_balance:
+        return False
+
+    # ดึง Closed P&L ของวันนี้
+    from datetime import datetime as dt
+    import time as _t
+    today_start = dt.combine(today, dt.min.time()).timestamp()
+    deals = mt5.history_deals_get(int(today_start), int(_t.time()))
+    todays_pnl = sum(d.profit for d in deals if d.profit != 0) if deals else 0.0
+
+    max_loss = start_balance * (MAX_DAILY_LOSS_PERCENT / 100.0)
+    if todays_pnl < 0 and abs(todays_pnl) >= max_loss:
+        log_error(f"🚫 [DAILY LOSS] Today P&L: {todays_pnl:.2f} | Limit: -{max_loss:.2f} | TRADING HALTED")
+        send_error_alert(f"🚫 Daily Loss Limit {MAX_DAILY_LOSS_PERCENT}% hit! Bot halted for today.")
+        return True
+
+    return False
+
+
+def get_correlated_position_count(symbol: str, direction: str) -> int:
+    """
+    นับจำนวน Position ที่เปิดอยู่ใน Correlation Group เดียวกับ symbol และทิศทางเดียวกัน
+    direction: 'BUY' หรือ 'SELL'
+    Returns: จำนวน Position ที่ Correlated
+    """
+    # หา Group ที่ symbol นี้สังกัด
+    my_group = None
+    for group in CORRELATION_GROUPS:
+        if symbol in group:
+            my_group = group
+            break
+    if my_group is None:
+        return 0  # ไม่อยู่ใน Group ไหน = ไม่มีการ Correlate
+
+    positions = mt5.positions_get()
+    if not positions:
+        return 0
+
+    count = 0
+    for p in positions:
+        if p.symbol not in my_group:
+            continue
+        pos_dir = "BUY" if p.type == mt5.ORDER_TYPE_BUY else "SELL"
+        if pos_dir == direction:
+            count += 1
+    return count
+
+
+# ==========================================
 # 1. 📐 MATHEMATICAL PA ENGINE & VOLUME EXAMINER
 # ==========================================
 def get_average_volume(rates, lookback=10):
@@ -409,20 +512,25 @@ def manage_open_positions():
         current_phase = phase_tracker.get(ticket, "phase_0")
         
         # ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
-        # PHASE 1: ราคาวิ่งถึง 1:1 R/R → Partial Close + Break-Even
+        # PHASE 1: ราคาวิ่งถึง 1:1 R/R → Dynamic Partial Close + Break-Even
         # ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
         if current_phase == "phase_0":
             profit_pips = (current_price - entry_price) if is_buy else (entry_price - current_price)
             
             if profit_pips >= initial_risk:  # ถึง 1:1 แล้ว
-                # 1. ปิด 50% ของ Volume
-                half_vol = round(pos.volume / 2, 2)
+                # ดึง Style จาก Metadata เพื่อเลือก % Dynamic
+                meta = phase_tracker.get(f"{ticket}_meta", {})
+                pos_style = meta.get("style", "short_term").lower()
+                close_ratio = STYLE_PARTIAL_CLOSE.get(pos_style, 0.50)
+
+                # 1. Dynamic Partial Close ตาม Style
+                close_vol = round(pos.volume * close_ratio, 2)
                 sym_info = mt5.symbol_info(symbol)
-                if half_vol >= sym_info.volume_min:
+                if close_vol >= sym_info.volume_min:
                     close_request = {
                         "action": mt5.TRADE_ACTION_DEAL,
                         "symbol": symbol,
-                        "volume": half_vol,
+                        "volume": close_vol,
                         "type": mt5.ORDER_TYPE_SELL if is_buy else mt5.ORDER_TYPE_BUY,
                         "position": ticket,
                         "price": current_price,
@@ -454,7 +562,7 @@ def manage_open_positions():
                 phase_tracker[ticket] = "phase_1"
                 phase_tracker[f"{ticket}_risk"] = initial_risk
                 save_phase_state(phase_tracker)
-                print(f"[{datetime.now().strftime('%H:%M:%S')}] ✂️ Phase 1 | {symbol} Ticket#{ticket} → Partial Close 50% + SL to Break-Even")
+                log_info(f"✂️ Phase 1 | {symbol} #{ticket} | Style={pos_style.upper()} | Partial Close {int(close_ratio*100)}% + SL → Break-Even")
         
         # ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
         # PHASE 2: ATR-Based Trailing Stop (ขยับตาม ATR)
@@ -598,6 +706,12 @@ def main():
         if is_global_halt():
             log_info("⏸️ [MAIN LOOP] Global Halt active — skipping entry scan")
             time.sleep(5)
+            continue
+
+        # ── B2. เช็ค Daily Loss Limit ──
+        if is_daily_loss_exceeded():
+            log_info("🚫 [DAILY LOSS] Limit exceeded — No new entries today")
+            time.sleep(60)  # ตรวจซ้ำทุกนาที
             continue
 
         # ── C. เช็คปุ่ม News Emergency (AI-driven FREEZE) ──
@@ -751,6 +865,13 @@ def main():
                             trigger_buy, strategy_matched = True, f"Volume Climax Rejection ({c_ratio:.1f}x)"
                 
                 if trigger_buy:
+                    # ── Correlation Guard ──
+                    corr_count = get_correlated_position_count(symbol, "BUY")
+                    if corr_count >= MAX_CORRELATED_POSITIONS:
+                        log_info(f"🔗 [CORR] BUY {symbol} skipped — {corr_count} correlated BUY positions already open")
+                        trigger_buy = False
+
+                if trigger_buy:
                     tag = strategy_matched
                     if hit_sweep: tag += " (FakeoutSweep)"
                     elif hit_miss: tag += " (FrontRun)"
@@ -765,7 +886,8 @@ def main():
                         "trigger": strategy_matched,
                         "risk": f"{sl_mode.upper()} Trailing"
                     }
-                    execute_market_order(symbol, mt5.ORDER_TYPE_BUY, buy_sl, buy_tp1, risk_percent=1.0, strategy=f"{term_name}_{tag}", magic=term_magic, details=details)
+                    style_risk = STYLE_RISK_CONFIG.get(term_name, 1.0)
+                    execute_market_order(symbol, mt5.ORDER_TYPE_BUY, buy_sl, buy_tp1, risk_percent=style_risk, strategy=f"{term_name}_{tag}", magic=term_magic, details=details)
                     
                 # ── ฝั่ง SELL ──
                 hit_perfect_res = (c1['high'] >= res_low and c1['close'] <= res_high)
@@ -796,6 +918,13 @@ def main():
                             trigger_sell, strategy_matched = True, f"Volume Climax Rejection ({c_ratio:.1f}x)"
                     
                 if trigger_sell:
+                    # ── Correlation Guard ──
+                    corr_count = get_correlated_position_count(symbol, "SELL")
+                    if corr_count >= MAX_CORRELATED_POSITIONS:
+                        log_info(f"🔗 [CORR] SELL {symbol} skipped — {corr_count} correlated SELL positions already open")
+                        trigger_sell = False
+
+                if trigger_sell:
                     tag = strategy_matched
                     if hit_sweep_res: tag += " (FakeoutSweep)"
                     elif hit_miss_res: tag += " (FrontRun)"
@@ -810,7 +939,8 @@ def main():
                         "trigger": strategy_matched,
                         "risk": f"{sl_mode.upper()} Trailing"
                     }
-                    execute_market_order(symbol, mt5.ORDER_TYPE_SELL, sell_sl, sell_tp1, risk_percent=1.0, strategy=f"{term_name}_{tag}", magic=term_magic, details=details)
+                    style_risk = STYLE_RISK_CONFIG.get(term_name, 1.0)
+                    execute_market_order(symbol, mt5.ORDER_TYPE_SELL, sell_sl, sell_tp1, risk_percent=style_risk, strategy=f"{term_name}_{tag}", magic=term_magic, details=details)
 
         # ── F. Dashboard Exporter ──
         try:
